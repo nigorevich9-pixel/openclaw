@@ -15,6 +15,7 @@ extension LocalFixtureChatStore {
             "session.typing": { _ in Data(#"{"ok":true,"broadcast":true}"#.utf8) },
             "session.members.listEvidence": { _ in Data(Self.sharedChatMembers.utf8) },
             "session.members.add": Self.memberChange,
+            "session.members.setAccess": Self.memberChange,
         ]
     }
 

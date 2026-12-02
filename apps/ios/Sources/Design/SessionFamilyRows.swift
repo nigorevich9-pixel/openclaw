@@ -80,8 +80,7 @@ struct SessionFamilyDisclosure: View {
     let parentID: String
     let childCount: Int
     let isExpanded: Bool
-    let font: Font
-    let countFont: Font
+    let chevronFont: Font
     let toggle: () -> Void
 
     var body: some View {
@@ -89,12 +88,11 @@ struct SessionFamilyDisclosure: View {
             HStack(spacing: 4) {
                 if !self.isExpanded {
                     Text(verbatim: self.childCount.formatted())
-                        .font(self.countFont)
                         .monospacedDigit()
                         .transition(.opacity)
                 }
                 Image(systemName: "chevron.right")
-                    .font(self.font)
+                    .font(self.chevronFont)
                     .rotationEffect(.degrees(self.isExpanded ? 90 : 0))
             }
             .foregroundStyle(OpenClawSidebarPalette.muted)
@@ -132,13 +130,11 @@ struct SessionFamilyGuide: View {
 struct SessionFamilyShowMoreButton: View {
     let hiddenCount: Int
     let leading: CGFloat
-    let font: Font
     let action: () -> Void
 
     var body: some View {
         Button(action: self.action) {
             Text(verbatim: Self.title(hiddenCount: self.hiddenCount))
-                .font(self.font)
                 .foregroundStyle(OpenClawSidebarPalette.muted)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.leading, self.leading)

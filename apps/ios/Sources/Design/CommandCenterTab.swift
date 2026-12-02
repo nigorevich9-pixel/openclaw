@@ -666,11 +666,11 @@ struct CommandSessionsScreen: View {
                         parentID: node.id,
                         childCount: node.children.count,
                         isExpanded: !self.collapsedParents.contains(node.id),
-                        font: .system(size: 12, weight: .semibold),
-                        countFont: OpenClawType.footnote)
+                        chevronFont: .system(size: 12, weight: .semibold))
                     {
                         self.toggleFamily(node.id)
                     }
+                    .font(OpenClawType.footnote)
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
@@ -678,13 +678,13 @@ struct CommandSessionsScreen: View {
         case let .showMore(parentID, depth, hiddenCount):
             SessionFamilyShowMoreButton(
                 hiddenCount: hiddenCount,
-                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10,
-                font: OpenClawType.subheadMedium)
+                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
                     self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
                 }
             }
+            .font(OpenClawType.subheadMedium)
             .background { self.familyGuides(depth: depth) }
             .accessibilityIdentifier("SessionDashboard.ShowMore.\(parentID)")
         }

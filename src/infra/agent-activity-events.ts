@@ -364,6 +364,17 @@ export function projectAgentHistoryActivity(
       ...fact,
       ...(fact.name === "collab.wait" ? { nativeOperation: "wait" as const } : {}),
     });
+    const timing = asOptionalRecord(
+      asOptionalRecord(asOptionalRecord(fact.result)?.details)?.openclawToolTiming,
+    );
+    const startedAt = timing?.startedAt;
+    const endedAt = timing?.endedAt;
+    if (typeof startedAt === "number" && Number.isFinite(startedAt)) {
+      activity.startedAt = startedAt;
+    }
+    if (typeof endedAt === "number" && Number.isFinite(endedAt)) {
+      activity.endedAt = endedAt;
+    }
     if (fact.result === undefined) {
       activity.unpairedCall = true;
       delete activity.summary;

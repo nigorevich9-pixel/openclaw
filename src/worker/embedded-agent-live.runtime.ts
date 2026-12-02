@@ -10,6 +10,11 @@ import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js"
 import { hasModelFallbackStop } from "../agents/failover-error.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
+import {
+  observeToolExecutionEnd,
+  observeToolExecutionStart,
+  type ToolExecutionTiming,
+} from "../agents/tool-execution-timing.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
@@ -319,6 +324,13 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       event.type === "tool_execution_end"
     ) {
       const tool = { name: event.toolName, toolCallId: event.toolCallId };
+      const clockKey = `worker-live:${event.toolCallId}`;
+      const timing: ToolExecutionTiming | undefined =
+        event.type === "tool_execution_start"
+          ? { startedAt: observeToolExecutionStart(clockKey) }
+          : event.type === "tool_execution_end"
+            ? observeToolExecutionEnd(clockKey)
+            : undefined;
       enqueueLive({
         kind: "tool",
         payload: {
@@ -336,6 +348,9 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
                   isError: event.isError,
                   result: redactAgentDiagnosticPayload(event.result),
                 }),
+          ...(timing?.startedAt !== undefined ? { startedAt: timing.startedAt } : {}),
+          ...(timing?.endedAt !== undefined ? { endedAt: timing.endedAt } : {}),
+          ...(timing?.durationMs !== undefined ? { durationMs: timing.durationMs } : {}),
           ...(event.hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
         },
       });

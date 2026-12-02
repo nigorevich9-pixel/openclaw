@@ -14,6 +14,7 @@ import { recordModelFallbackStop } from "../agents/failover-error.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { resetToolExecutionClocksForTests } from "../agents/tool-execution-timing.js";
 import { readAgentAssistantSource } from "../infra/agent-events.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { testing as sessionTesting } from "../sessions/session-controller.test-support.js";
@@ -159,6 +160,7 @@ describe("createWorkerLiveRuntime", () => {
       append("\n", 1_075);
       append("end", 1_080);
       expect(emitted).toHaveLength(2);
+      resetToolExecutionClocksForTests();
       send({ type: "tool_execution_start", ...tool, args: {} });
       finish(message);
       const itemId = readAgentAssistantSource(message)?.itemId;
@@ -171,7 +173,16 @@ describe("createWorkerLiveRuntime", () => {
           kind: kind === "text" ? "assistant" : "thinking",
           payload: { text: snapshot, delta, itemId },
         })),
-        { kind: "tool", payload: { phase: "start", name: "read", toolCallId: "tool-1", args: {} } },
+        {
+          kind: "tool",
+          payload: {
+            phase: "start",
+            name: "read",
+            toolCallId: "tool-1",
+            args: {},
+            startedAt: 1_080,
+          },
+        },
       ]);
       expect(message.content).toEqual(
         kind === "text"

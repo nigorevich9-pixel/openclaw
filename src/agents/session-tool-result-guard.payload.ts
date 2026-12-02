@@ -145,6 +145,7 @@ function buildPersistedDetailsFallback(
       maxChars: MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS,
     });
     copyPersistedResultStateFields(fallback, src, MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS);
+    copyPersistedToolTiming(fallback, src);
   }
   return fallback;
 }
@@ -166,6 +167,32 @@ function enforcePersistedDetailsByteCap(
   return jsonUtf8BytesOrInfinity(fallback) <= MAX_PERSISTED_TOOL_RESULT_DETAILS_BYTES
     ? fallback
     : buildPersistedDetailsFallback(undefined, originalSize, sanitizedBytes);
+}
+
+function copyPersistedToolTiming(
+  target: Record<string, unknown>,
+  source: Record<string, unknown> | undefined,
+): void {
+  const timing = asOptionalObjectRecord(source?.openclawToolTiming);
+  if (!timing) {
+    return;
+  }
+  const kept: Record<string, unknown> = {};
+  for (const key of ["startedAt", "endedAt", "durationMs"] as const) {
+    const value = timing[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      kept[key] = value;
+    }
+  }
+  for (const key of ["runId", "toolCallId", "sessionKey", "agentId"] as const) {
+    const value = timing[key];
+    if (typeof value === "string" && value.length > 0 && value.length <= 256) {
+      kept[key] = value;
+    }
+  }
+  if (Object.keys(kept).length > 0) {
+    target.openclawToolTiming = kept;
+  }
 }
 
 function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: string): unknown {
@@ -232,6 +259,7 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
     maxChars: MAX_PERSISTED_DETAIL_STRING_CHARS,
   });
   copyPersistedResultStateFields(out, src, MAX_PERSISTED_DETAIL_STRING_CHARS);
+  copyPersistedToolTiming(out, src);
   if (typeof src.tail === "string") {
     out.tail = truncatePersistedDetailString(src.tail, MAX_PERSISTED_DETAIL_STRING_CHARS);
   }

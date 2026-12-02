@@ -38,26 +38,51 @@ import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.h
 import { isAssistantMessage } from "./embedded-agent-utils.js";
 import type { AgentSessionEvent } from "./sessions/index.js";
 import { summarizeToolValidationError } from "./tool-error-summary.js";
+import {
+  compactionTimingKey,
+  observeToolExecutionStart,
+  settleToolExecutionIfStarted,
+  type ToolExecutionTiming,
+} from "./tool-execution-timing.js";
 
 type SessionCompactionStartEvent = Extract<AgentSessionEvent, { type: "compaction_start" }>;
 type SessionCompactionEndEvent = Extract<AgentSessionEvent, { type: "compaction_end" }>;
 
 type CompactionStartEvent = Omit<SessionCompactionStartEvent, "reason"> & { reason?: unknown };
 
+type CompactionClockFields = {
+  startedAt?: number;
+  endedAt?: number;
+  durationMs?: number;
+};
+
+function compactionClockFields(timing: ToolExecutionTiming | undefined): CompactionClockFields {
+  if (!timing) {
+    return {};
+  }
+  return {
+    ...(timing.startedAt !== undefined ? { startedAt: timing.startedAt } : {}),
+    ...(timing.endedAt !== undefined ? { endedAt: timing.endedAt } : {}),
+    ...(timing.durationMs !== undefined ? { durationMs: timing.durationMs } : {}),
+  };
+}
+
 function emitCompactionAgentEvent(
   ctx: EmbeddedAgentSubscribeContext,
-  data:
-    | { phase: "start"; itemId?: string }
-    | {
-        phase: "end";
-        itemId?: string;
-        completed: boolean;
-        willRetry: boolean;
-        outcome: SessionCompactionEndEvent["outcome"]["status"];
-        reason?: string;
-        qualityDegraded?: true;
-        summaryRefused?: true;
-      },
+  data: CompactionClockFields &
+    (
+      | { phase: "start"; itemId?: string }
+      | {
+          phase: "end";
+          itemId?: string;
+          completed: boolean;
+          willRetry: boolean;
+          outcome: SessionCompactionEndEvent["outcome"]["status"];
+          reason?: string;
+          qualityDegraded?: true;
+          summaryRefused?: true;
+        }
+    ),
 ): void {
   const event = { stream: "compaction" as const, data };
   emitAgentEvent({ runId: ctx.params.runId, ...event });
@@ -122,7 +147,12 @@ export function handleCompactionStart(
     reason,
     consoleMessage: `embedded run ${kind} start: runId=${ctx.params.runId} reason=${reason}`,
   });
-  emitCompactionAgentEvent(ctx, { phase: "start", ...(evt.itemId ? { itemId: evt.itemId } : {}) });
+  const startedAt = observeToolExecutionStart(compactionTimingKey(ctx.params.runId, evt.itemId));
+  emitCompactionAgentEvent(ctx, {
+    phase: "start",
+    startedAt,
+    ...(evt.itemId ? { itemId: evt.itemId } : {}),
+  });
 
   // Hooks are fire-and-forget so compaction state updates and liveness pauses
   // cannot be delayed by plugin work.
@@ -227,9 +257,11 @@ export function handleCompactionEnd(
           reasonClass === "already_compacted"));
     ctx.log[benign ? "info" : "warn"](`embedded run ${kind} ${outcome.status}`, metadata);
   }
+  const timing = settleToolExecutionIfStarted(compactionTimingKey(ctx.params.runId, evt.itemId));
   emitCompactionAgentEvent(ctx, {
     phase: "end",
     ...(evt.itemId ? { itemId: evt.itemId } : {}),
+    ...compactionClockFields(timing),
     completed,
     willRetry,
     outcome: outcome.status,

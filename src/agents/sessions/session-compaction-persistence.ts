@@ -17,6 +17,11 @@ import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import {
+  compactionTimingKey,
+  settleToolExecutionIfStarted,
+  toolTimingRecord,
+} from "../tool-execution-timing.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import {
   receiveSessionManagerCommit,
@@ -97,6 +102,20 @@ export function getSessionCompactionPersistenceAsync(
   return current?.active && current.manager === manager ? current.persist : undefined;
 }
 
+function withCompactionTiming(details: unknown, timing: Record<string, unknown>): unknown {
+  if (details && typeof details === "object" && !Array.isArray(details)) {
+    const record = details as Record<string, unknown>;
+    if (record.openclawCompactionTiming !== undefined) {
+      return details;
+    }
+    return { ...record, openclawCompactionTiming: timing };
+  }
+  if (details === undefined || details === null) {
+    return { openclawCompactionTiming: timing };
+  }
+  return details;
+}
+
 /** Both public manager append and transcript-view commit use this canonical envelope. */
 export function createSessionCompactionEntry(
   parentId: string | null,
@@ -108,6 +127,9 @@ export function createSessionCompactionEntry(
   metadata?: CompactionEntry["__openclaw"],
   tokensAfter?: number,
 ): CompactionEntry {
+  const timing = metadata?.runId
+    ? settleToolExecutionIfStarted(compactionTimingKey(metadata.runId, metadata.itemId))
+    : undefined;
   return {
     type: "compaction",
     id: generateSessionEntryId(),
@@ -116,7 +138,12 @@ export function createSessionCompactionEntry(
     summary,
     firstKeptEntryId,
     tokensBefore,
-    details,
+    details: timing
+      ? withCompactionTiming(
+          details,
+          toolTimingRecord(timing, { runId: metadata?.runId, itemId: metadata?.itemId }),
+        )
+      : details,
     fromHook,
     ...(tokensAfter !== undefined ? { tokensAfter } : {}),
     ...(metadata?.runId || metadata?.itemId ? { __openclaw: metadata } : {}),

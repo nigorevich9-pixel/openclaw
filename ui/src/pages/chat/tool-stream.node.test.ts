@@ -8,6 +8,7 @@ import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
+import { formatRecordedToolTiming } from "./tool-stream-contract.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { reconcileWaitingApprovalsFromSnapshot } from "./tool-stream-snapshot.ts";
 import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
@@ -941,4 +942,77 @@ it("shows a fallback attempt in the claw until same-run output resumes", () => {
   expect(startupLabel(host)).toBe("Trying fallback model");
   emitEvent(host, "run-1", 12, "assistant", { text: "Recovered" });
   expect(startupLabel(host)).toBeUndefined();
+});
+
+it("keeps server tool clocks across refresh, duplicates, and another chat", () => {
+  useToolStreamFakeTimers();
+  const host = createHost({ chatRunId: "run-1" });
+  const otherChat = createHost({ chatRunId: "run-2", sessionKey: "agent:qa:main" });
+  const start = (
+    target: ReturnType<typeof createHost>,
+    runId: string,
+    seq: number,
+    toolCallId: string,
+    startedAt: number,
+    sessionKey = "main",
+  ) =>
+    handleAgentEvent(
+      target,
+      agentEvent(
+        runId,
+        seq,
+        "tool",
+        { phase: "start", name: "exec", toolCallId, startedAt },
+        sessionKey,
+      ),
+    );
+  start(host, "run-1", 1, "call-a", 5_000);
+  start(host, "run-1", 2, "call-a", 9_000);
+  start(host, "run-1", 3, "call-b", 6_000);
+  start(otherChat, "run-2", 1, "call-a", 7_000, "agent:qa:main");
+  expect(host.toolStreamById.get(buildToolStreamIdentity("run-1", "call-a"))).toMatchObject({
+    startedAt: 5_000,
+  });
+  expect(host.toolStreamById.get(buildToolStreamIdentity("run-1", "call-b"))).toMatchObject({
+    startedAt: 6_000,
+  });
+  expect(otherChat.toolStreamById.get(buildToolStreamIdentity("run-2", "call-a"))).toMatchObject({
+    startedAt: 7_000,
+  });
+  handleAgentEvent(
+    host,
+    agentEvent("run-1", 4, "tool", {
+      phase: "result",
+      name: "exec",
+      toolCallId: "call-a",
+      isError: false,
+      endedAt: 8_000,
+      durationMs: 1_200,
+      result: { details: { status: "completed" } },
+    }),
+  );
+  const finished = host.toolStreamById.get(buildToolStreamIdentity("run-1", "call-a"));
+  expect(finished).toMatchObject({ startedAt: 5_000 });
+  expect(finished?.isError).toBe(false);
+  expect(host.toolStreamById.get(buildToolStreamIdentity("run-1", "call-b"))?.startedAt).toBe(
+    6_000,
+  );
+  handleAgentEvent(
+    host,
+    agentEvent("run-1", 5, "tool", {
+      phase: "result",
+      name: "read",
+      toolCallId: "call-unknown",
+      result: { content: [] },
+    }),
+  );
+  const unknown = host.toolStreamById.get(buildToolStreamIdentity("run-1", "call-unknown"));
+  expect(unknown?.startedAt).toBe(TOOL_STREAM_TEST_NOW);
+  expect(unknown && "durationMs" in unknown).toBe(false);
+  expect(unknown?.isError).toBeUndefined();
+  expect(formatRecordedToolTiming({})).toBeUndefined();
+  expect(formatRecordedToolTiming({ startedAt: 5_000, endedAt: 8_000, durationMs: 1_200 })).toBe(
+    "1s",
+  );
+  expect(formatRecordedToolTiming({ endedAt: 8_000 })).toBeUndefined();
 });

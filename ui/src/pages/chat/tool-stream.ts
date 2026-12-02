@@ -597,7 +597,7 @@ export function handleAgentEvent(
       toolCallId,
       runId: payload.runId,
       name,
-      startedAt: typeof payload.ts === "number" ? payload.ts : now,
+      startedAt: (data.startedAt as number | undefined) ?? payload.ts ?? now,
       receivedAt: now,
       afterUserSendId:
         source === "live" ? observedRunInputSendId(host.chatMessages, payload.runId) : undefined,

@@ -21,6 +21,7 @@ import {
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { withCompactionDuration } from "./chat-compaction-duration.ts";
 import {
   buildCompactionDividerItem,
   buildGuardianNoticeItem,
@@ -240,10 +241,9 @@ export function buildChatItems(
     }
     if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {
       const matchesLive = compaction != null && matchesCompactionOperation(msg, compaction);
-      const divider = buildCompactionDividerItem(
-        marker ?? {},
-        rawMessageTimestamp(msg) ?? Date.now(),
-        i,
+      const divider = withCompactionDuration(
+        buildCompactionDividerItem(marker ?? {}, rawMessageTimestamp(msg) ?? Date.now(), i),
+        { marker, raw },
       );
       if (typeof marker?.id !== "string") {
         facts?.indexedDividers.push(msg);

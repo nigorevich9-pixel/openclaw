@@ -131,6 +131,29 @@ it.each([
   expect(message["__openclaw"].transcriptPosition.source).toBe("untrusted");
 });
 
+it("copies a recorded compaction interval and leaves an old marker unchanged", () => {
+  const timed = projectEntry(
+    {
+      type: "compaction",
+      id: "timed",
+      tokensBefore: 100,
+      tokensAfter: 25,
+      __openclaw: { runId: "run-compaction" },
+      details: { openclawCompactionTiming: { startedAt: 10, endedAt: 25, durationMs: 15 } },
+    },
+    3,
+    position,
+  );
+  expect(metadata(timed)).toMatchObject({ startedAt: 10, endedAt: 25, durationMs: 15 });
+  const old = projectEntry(
+    { type: "compaction", id: "old", tokensBefore: 8, tokensAfter: 3 },
+    4,
+    position,
+  );
+  expect(metadata(old)).not.toHaveProperty("startedAt");
+  expect(metadata(old)).not.toHaveProperty("durationMs");
+});
+
 it.each(["compaction", "reset"])("keeps %s markers in the physical coordinate space", (type) => {
   const run = { runId: "run-compaction", itemId: "item-compaction" };
   const projected = projectEntry(

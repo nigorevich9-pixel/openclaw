@@ -77,6 +77,28 @@ export type CompactionStatus = {
   completedAt: number | null;
 };
 
+export function formatRecordedDuration(durationMs: number): string {
+  const seconds = Math.max(0, Math.floor(durationMs / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return minutes > 0 ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+}
+
+export function formatRecordedToolTiming(input: {
+  startedAt?: number;
+  endedAt?: number;
+  durationMs?: number;
+  now?: number;
+}): string | undefined {
+  const duration =
+    input.durationMs ??
+    (input.startedAt != null && input.endedAt != null && input.endedAt >= input.startedAt
+      ? input.endedAt - input.startedAt
+      : input.now != null && input.startedAt != null && input.endedAt == null
+        ? Math.max(0, input.now - input.startedAt)
+        : undefined);
+  return duration == null ? undefined : formatRecordedDuration(duration);
+}
+
 export type FallbackStatus = {
   phase?: "active" | "cleared";
   selected: string;

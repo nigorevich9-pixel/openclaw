@@ -1,5 +1,14 @@
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
@@ -23,6 +32,7 @@ import {
   readSubagentCancellation,
   type SpawnedSubagent,
 } from "../chat-spawned-subagent.ts";
+import { formatRecordedToolTiming } from "../tool-stream-contract.ts";
 import { HighlightedCommand, shellCommandPreview } from "./chat-command-highlight.solid.tsx";
 import { DiffStatChips } from "./chat-diff-stat.solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
@@ -224,6 +234,49 @@ function SessionLaunchRowContent(props: {
   );
 }
 
+function finiteTiming(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function readCardTiming(card: ToolCard) {
+  const details = card.details;
+  const nested =
+    details && typeof details === "object" && !Array.isArray(details)
+      ? (details as Record<string, unknown>).openclawToolTiming
+      : undefined;
+  const timing =
+    nested && typeof nested === "object" && !Array.isArray(nested)
+      ? (nested as Record<string, unknown>)
+      : undefined;
+  return {
+    startedAt: finiteTiming(timing?.startedAt) ?? finiteTiming(card.activity?.startedAt),
+    endedAt: finiteTiming(timing?.endedAt) ?? finiteTiming(card.activity?.endedAt),
+    durationMs: finiteTiming(timing?.durationMs),
+  };
+}
+
+function ToolTimingLabel(props: { card: ToolCard; running: boolean }) {
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(
+    () => props.running,
+    (running) => {
+      if (!running) return;
+      const timer = setInterval(() => setNow(Date.now()), 1000);
+      onCleanup(() => clearInterval(timer));
+    },
+  );
+  const label = () =>
+    formatRecordedToolTiming({
+      ...readCardTiming(props.card),
+      now: props.running ? now() : undefined,
+    });
+  return (
+    <Show when={label()}>
+      <span class="muted">{label()}</span>
+    </Show>
+  );
+}
+
 export function ToolCardRow(props: ToolCardProps) {
   let disclosureContent: HTMLSpanElement | undefined;
   const syncOverflow = (event: Event) => syncToolDisclosureOverflow(event, disclosureContent);
@@ -338,6 +391,7 @@ export function ToolCardRow(props: ToolCardProps) {
       <Show when={!props.options.expanded && !launch()?.capacity}>
         <ToolOutcomeSummary card={card()} />
       </Show>
+      <ToolTimingLabel card={card()} running={running()} />
       <span class="chat-tool-row__chevron" aria-hidden="true">
         <Icon name="chevronRight" />
       </span>

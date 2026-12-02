@@ -85,6 +85,13 @@ export function projectTranscriptEntryMessage(
   const kind = record.type;
   const compactionIdentity =
     kind === "compaction" ? asOptionalRecord(record["__openclaw"]) : undefined;
+  const compactionTiming =
+    kind === "compaction"
+      ? asOptionalRecord(asOptionalRecord(record.details)?.openclawCompactionTiming)
+      : undefined;
+  const startedAt = compactionTiming?.startedAt;
+  const endedAt = compactionTiming?.endedAt;
+  const durationMs = compactionTiming?.durationMs;
   return {
     role: "system",
     content: [{ type: "text", text: kind === "compaction" ? "Compaction" : "Reset" }],
@@ -106,6 +113,9 @@ export function projectTranscriptEntryMessage(
       Number.isFinite(record.tokensAfter)
         ? { tokensAfter: record.tokensAfter }
         : {}),
+      ...(typeof startedAt === "number" && Number.isFinite(startedAt) ? { startedAt } : {}),
+      ...(typeof endedAt === "number" && Number.isFinite(endedAt) ? { endedAt } : {}),
+      ...(typeof durationMs === "number" && Number.isFinite(durationMs) ? { durationMs } : {}),
       transcriptPosition,
       seq,
     },

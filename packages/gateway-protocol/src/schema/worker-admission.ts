@@ -359,6 +359,9 @@ const WorkerLiveToolCommonProperties = {
   name: WorkerIdentifierSchema,
   toolCallId: WorkerIdentifierSchema,
   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
+  startedAt: Type.Optional(Type.Number()),
+  endedAt: Type.Optional(Type.Number()),
+  durationMs: Type.Optional(Type.Number()),
 };
 
 const WorkerLiveToolPayloadSchema = Type.Union([

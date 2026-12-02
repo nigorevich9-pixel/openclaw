@@ -17,6 +17,7 @@ import type {
 } from "./embedded-agent-subscribe.handlers.types.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
+import { observeToolExecutionStart } from "./tool-execution-timing.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
@@ -265,7 +266,7 @@ export function handleToolExecutionStart(
         }),
     });
 
-    const startedAt = Date.now();
+    const startedAt = observeToolExecutionStart(buildToolStartKey(runId, toolCallId));
     toolStartData.set(buildToolStartKey(runId, toolCallId), {
       startTime: startedAt,
       ...(ctx.params.toolUsageRecorder
@@ -370,6 +371,7 @@ export function handleToolExecutionStart(
         toolCallId,
         ...(evt.parentToolCallId ? { parentToolCallId: evt.parentToolCallId } : {}),
         args: asOptionalObjectRecord(args),
+        startedAt,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
       },
     });

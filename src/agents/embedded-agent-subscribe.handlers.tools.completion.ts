@@ -86,6 +86,11 @@ import {
   hasTerminalControlCharacter,
   summarizeToolValidationError,
 } from "./tool-error-summary.js";
+import {
+  mergeToolTimingDetails,
+  observeToolExecutionEnd,
+  toolTimingRecord,
+} from "./tool-execution-timing.js";
 import { resolveFileMutationToolName } from "./tool-mutation-names.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
@@ -142,6 +147,16 @@ export async function prepareToolExecutionEnd(
   const toolStartKey = buildToolStartKey(runId, toolCallId);
   const startData = toolStartData.get(toolStartKey);
   toolStartData.delete(toolStartKey);
+  const timing = observeToolExecutionEnd(toolStartKey);
+  const timingRecord = toolTimingRecord(timing, {
+    runId,
+    toolCallId,
+    ...(typeof ctx.params.sessionKey === "string" ? { sessionKey: ctx.params.sessionKey } : {}),
+    ...(typeof ctx.params.agentId === "string" ? { agentId: ctx.params.agentId } : {}),
+  });
+  mergeToolTimingDetails(result, timingRecord);
+  mergeToolTimingDetails(sanitizedResult, timingRecord);
+  mergeToolTimingDetails(eventResult, timingRecord);
   ctx.state.execLiveUpdateStateById?.delete(toolCallId);
   const initialCallSummary = ctx.state.toolMetaById.get(toolCallId);
   const initialArgs = asRecord(startData?.args);
@@ -417,7 +432,7 @@ export async function prepareToolExecutionEnd(
     !isToolError && toolName === "progress_card"
       ? projectProgressCardChannelUpdate(startArgs)
       : undefined;
-  const endedAt = Date.now();
+  const endedAt = timing.endedAt;
   const execDetails = readExecToolDetails(sanitizedResult);
   // A routine check has no activity bubble, but errors and approval requests still surface.
   const hideFromChannelProgress =
@@ -437,7 +452,7 @@ export async function prepareToolExecutionEnd(
       status: isToolError ? terminalErrorStatus : "completed",
       hideFromChannelProgress,
     }),
-    startedAt: startData?.startTime,
+    startedAt: timing.startedAt ?? startData?.startTime,
     endedAt,
     ...(errorMessage ? { error: errorMessage } : {}),
   };
@@ -454,12 +469,19 @@ export async function prepareToolExecutionEnd(
     commandBearing: callSummary.commandBearing,
     ...(toolErrorSummary ? { toolErrorSummary } : {}),
     ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
+    ...(timing.startedAt !== undefined ? { startedAt: timing.startedAt } : {}),
+    ...(timing.endedAt !== undefined ? { endedAt: timing.endedAt } : {}),
+    ...(timing.durationMs !== undefined ? { durationMs: timing.durationMs } : {}),
   });
 
   // Run after_tool_call plugin hook (fire-and-forget)
   const hookRunnerAfter = ctx.hookRunner ?? (await loadHookRunnerGlobal()).getGlobalHookRunner();
   if (hookRunnerAfter?.hasHooks("after_tool_call")) {
-    const durationMs = startData?.startTime != null ? Date.now() - startData.startTime : undefined;
+    const durationMs =
+      timing.durationMs ??
+      (startData?.startTime != null && timing.endedAt != null
+        ? timing.endedAt - startData.startTime
+        : undefined);
     const hookEvent: PluginHookAfterToolCallEvent = {
       toolName,
       params: adjustedArgs === undefined ? startArgs : structuredClone(startArgs),

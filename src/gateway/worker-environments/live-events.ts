@@ -365,6 +365,12 @@ export function createWorkerLiveEventReceiver(options: WorkerLiveEventReceiverOp
         name: normalizeToolPolicyName(tool.name),
         args: owned.toolArgsByCallId.get(tool.toolCallId),
       });
+      if (typeof tool.startedAt === "number" && Number.isFinite(tool.startedAt)) {
+        activity.startedAt = tool.startedAt;
+      }
+      if (typeof tool.endedAt === "number" && Number.isFinite(tool.endedAt)) {
+        activity.endedAt = tool.endedAt;
+      }
       if (tool.phase === "result") {
         owned.toolArgsByCallId.delete(tool.toolCallId);
       }

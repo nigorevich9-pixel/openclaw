@@ -638,3 +638,32 @@ it("reconciles cached identical steers by send identity after reload", async () 
   await loadChatHistory(state);
   expect(state.chatMessages).toEqual(receipts);
 });
+
+it("restores a running tool's server clock after refresh and on another chat", async () => {
+  const snapshot = activeSnapshot("run-live", "");
+  const started = toolEvent("call-refresh");
+  snapshot.inFlightRun!.events = [
+    {
+      ...started,
+      ts: 9_000,
+      data: { ...started.data, startedAt: 5_000 },
+    },
+  ];
+  const state = createState(snapshot);
+  state.chatRunId = "run-live";
+  await loadWithTools(state);
+  expect(state.chatToolMessages[0]).toMatchObject({
+    timestamp: 5_000,
+    toolCallId: "call-refresh",
+  });
+
+  const other = createState(activeSnapshot("run-other", "Elsewhere."));
+  other.sessionKey = "agent:qa:main";
+  other.chatRunId = "run-other";
+  await loadChatHistory(other);
+  expect(other.chatToolMessages).toEqual([]);
+  expect(state.chatToolMessages[0]).toMatchObject({ timestamp: 5_000 });
+
+  await loadWithTools(state);
+  expect(state.chatToolMessages[0]).toMatchObject({ timestamp: 5_000 });
+});

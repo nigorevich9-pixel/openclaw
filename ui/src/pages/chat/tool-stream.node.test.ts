@@ -1012,7 +1012,13 @@ it("keeps server tool clocks across refresh, duplicates, and another chat", () =
   expect(unknown?.isError).toBeUndefined();
   expect(formatRecordedToolTiming({})).toBeUndefined();
   expect(formatRecordedToolTiming({ startedAt: 5_000, endedAt: 8_000, durationMs: 1_200 })).toBe(
-    "1s",
+    `${new Date(5_000).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    })} · 1s`,
   );
+  expect(formatRecordedToolTiming({ startedAt: 5_000 })).toMatch(/\d{2}:\d{2}:\d{2}/);
   expect(formatRecordedToolTiming({ endedAt: 8_000 })).toBeUndefined();
 });

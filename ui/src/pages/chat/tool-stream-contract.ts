@@ -96,7 +96,17 @@ export function formatRecordedToolTiming(input: {
       : input.now != null && input.startedAt != null && input.endedAt == null
         ? Math.max(0, input.now - input.startedAt)
         : undefined);
-  return duration == null ? undefined : formatRecordedDuration(duration);
+  const started =
+    input.startedAt == null
+      ? undefined
+      : new Date(input.startedAt).toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hourCycle: "h23",
+        });
+  const elapsed = duration == null ? undefined : formatRecordedDuration(duration);
+  return started && elapsed ? `${started} · ${elapsed}` : (started ?? elapsed);
 }
 
 export type FallbackStatus = {

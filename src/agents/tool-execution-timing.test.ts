@@ -59,6 +59,22 @@ describe("tool execution timing", () => {
     expect(result.details.openclawToolTiming).toEqual({ startedAt: 1 });
   });
 
+  it("keeps a successful tool result when details are immutable", () => {
+    const details = Object.freeze({
+      status: "accepted",
+      childSessionKey: "agent:developer:subagent:1",
+    });
+    const result = { details };
+    const timing = { startedAt: 10, endedAt: 30, durationMs: 20 };
+    expect(() => mergeToolTimingDetails(result, timing)).not.toThrow();
+    expect(result.details).toEqual({ ...details, openclawToolTiming: timing });
+    expect(details).not.toHaveProperty("openclawToolTiming");
+    const frozen = Object.freeze({ details });
+    expect(() => mergeToolTimingDetails(frozen, timing)).not.toThrow();
+    expect(frozen.details).toBe(details);
+    const noDetails = Object.freeze({ content: [] });
+    expect(() => mergeToolTimingDetails(noDetails, timing)).not.toThrow();
+  });
   it("keeps a completed interval in truncated details and on history activity", () => {
     const persisted = capToolResultForPersistence(
       {

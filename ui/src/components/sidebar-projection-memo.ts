@@ -168,9 +168,7 @@ export function memoizedSidebarSections(
         ),
       }));
       const collapsedSections = new Set(host.collapsedSessionSections);
-      for (const agentId of roster?.collapsedAgentIds ?? []) {
-        collapsedSections.add(`agent:${agentId}:recent`);
-      }
+
       return host.sessionProjection.project({
         rows,
         selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,

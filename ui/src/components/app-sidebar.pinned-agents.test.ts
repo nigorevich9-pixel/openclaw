@@ -30,6 +30,16 @@ const modalButton = (text: string) =>
     (button) => button.textContent === text,
   )!;
 
+it("shows recent sessions of different agents alongside the team roster", async () => {
+  const { sidebar } = await mountRoster(roster);
+  sidebar.sidebarAgentsMode = "roster";
+  await vi.waitFor(() => {
+    expect(agentIds(sidebar)).toHaveLength(3);
+    expect(sidebar.querySelector('[data-session-key="agent:main:recent"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-session-key="agent:recent:recent"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-session-key="agent:working:recent"]')).not.toBeNull();
+  });
+});
 it("persists pins across remounts without removing the other agents", async () => {
   const { sidebar, context, provider } = await mountRoster(roster, []);
   sidebar.sidebarAgentsMode = "roster";

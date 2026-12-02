@@ -90,6 +90,14 @@ export function renderSessionSection(params: {
     const personIdentityValue = personIdentity();
     const sectionValue = section();
     const groupValue = group();
+    if (sectionValue.id.startsWith("agent:")) {
+      const agentId = sectionValue.id.split(":")[1] ?? "";
+      return (
+        host().sessionDataContext?.agents.state.agentsList?.agents.find(
+          (agent) => agent.id === agentId,
+        )?.name ?? agentId
+      );
+    }
     return personOwnerValue
       ? personIdentityValue?.type === "profile"
         ? presenceViewerLabel({
@@ -113,6 +121,7 @@ export function renderSessionSection(params: {
     const personOwnerValue = personOwner();
     const sectionValue = section();
     const groupValue = group();
+
     return personOwnerValue
       ? "person"
       : sectionValue.id === "pinned"

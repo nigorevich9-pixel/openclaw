@@ -138,6 +138,7 @@ export function renderSessionList(params: {
   nativeSessionsLoading: boolean;
   catalogs: SessionCatalogRenderSnapshot;
   catalogRenderer: SessionCatalogGroupsRenderer;
+  leading?: JSX.Element;
 }) {
   const host = createMemo(() => params.host);
   return renderSessionListFrame(
@@ -164,6 +165,7 @@ export function renderSessionList(params: {
         <span class="sidebar-session-empty-hint">{t("sessionsView.noArchivedSessions")}</span>
       ) : undefined}
     </div>,
+    params.leading,
   );
 }
 /** Personal pins keep their saved order in one section above every list section. */
@@ -209,7 +211,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
 export function renderSessionListFrame(
   host: () => SidebarSessionListHost,
   body: JSX.Element,
-  bodyFirst = false,
+  leading?: JSX.Element,
 ) {
   const home = createMemo(() =>
     host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
@@ -251,9 +253,9 @@ export function renderSessionListFrame(
         </div>
       ) : undefined}
       {renderSessionListError(host())}
-      {bodyFirst ? body : undefined}
+      {leading}
       <PinnedSessionSection host={host()} />
-      {bodyFirst ? undefined : body}
+      {body}
     </section>
   );
 }

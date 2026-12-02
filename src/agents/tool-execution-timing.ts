@@ -154,10 +154,14 @@ export function mergeToolTimingDetails(result: unknown, timing: Record<string, u
     if (details.openclawToolTiming !== undefined) {
       return;
     }
-    details.openclawToolTiming = timing;
+    if (!Reflect.set(details, "openclawToolTiming", timing)) {
+      // Some tool results deliberately freeze their semantic details. Attach
+      // telemetry to the enclosing result when writable; never fail a tool.
+      Reflect.set(record, "details", { ...details, openclawToolTiming: timing });
+    }
     return;
   }
   if (current === undefined || current === null) {
-    record.details = { openclawToolTiming: timing };
+    Reflect.set(record, "details", { openclawToolTiming: timing });
   }
 }

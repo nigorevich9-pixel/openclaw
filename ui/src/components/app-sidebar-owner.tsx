@@ -476,16 +476,20 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         <LazyCatalog {...props} />
       </Boundary>
     );
-    const NativeList = () => (
+    const NativeList = (props: { leading?: JSX.Element }) => (
       <>
         <SidebarReady />
         <SessionList
           host={host()}
           empty={visibleSessions().length === 0}
           sections={sections()}
-          nativeSessionsHaveMore={host().sessionData.sessionsResult?.hasMore === true}
+          nativeSessionsHaveMore={
+            host().sidebarAgentsMode !== "roster" &&
+            host().sessionData.sessionsResult?.hasMore === true
+          }
           nativeSessionsLoading={host().sessionData.sessionsLoading}
           catalogRenderer={Catalog}
+          leading={props.leading}
           catalogs={{
             catalogs: catalogs(),
             basePath: host().basePath,
@@ -511,18 +515,21 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           <LoadCatalogRenderer />
         </Show>
         <Show when={host().sidebarAgentsMode === "roster"} fallback={<NativeList />}>
-          <SidebarViewBoundary>
-            <SidebarReady />
-            <SidebarAgentRoster
-              host={host()}
-              active={
-                host().navigationVisible &&
-                host().navigationView === "sessions" &&
-                !host().contextualSidebar
-              }
-              sections={sections()}
-            />
-          </SidebarViewBoundary>
+          <NativeList
+            leading={
+              <SidebarViewBoundary>
+                <SidebarAgentRoster
+                  host={host()}
+                  active={
+                    host().navigationVisible &&
+                    host().navigationView === "sessions" &&
+                    !host().contextualSidebar
+                  }
+                  sections={sections()}
+                />
+              </SidebarViewBoundary>
+            }
+          />
         </Show>
       </>
     );

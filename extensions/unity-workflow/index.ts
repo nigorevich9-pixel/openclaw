@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
@@ -11,6 +11,10 @@ import {
   fileExists,
   fileMtime,
   gitOk,
+  gitHead,
+  gitDirty,
+  sha256File,
+  resolveInside,
   loadState,
   projectForSession,
   roleForAgent,
@@ -20,6 +24,7 @@ import {
 import {
   advance,
   clearFixedBlocks,
+  clearAfterCompile,
   immediateBlockReason,
   noteFailure,
   observeFailure,
@@ -38,7 +43,6 @@ import {
   numberValue,
   parseBuild,
   parseCompile,
-  parseTests,
   publicState,
   resolveProject,
   shellCommand,
@@ -65,6 +69,41 @@ export default definePluginEntry({
     api.registerTool(createProjectTool(editorVersion), { name: "unity_create_project" });
     api.registerTool(executeScriptTool(), { name: "unity_execute_script" });
     api.registerTool(buildWindowsTool(), { name: "unity_build_windows" });
+    api.registerTool(inspectTool(), { name: "workflow_inspect" });
+
+    api.on("subagent_spawned", async (event, ctx) => {
+      const projectPath = await projectForSession(ctx.requesterSessionKey);
+      if (!projectPath || !["developer", "qa"].includes(event.agentId)) return;
+      await bindSession(event.childSessionKey, projectPath, event.agentId as "developer" | "qa");
+      if (event.agentId === "developer") {
+        const state = await loadState(projectPath);
+        state.developerRunId = event.runId;
+        state.developerSpawned = true;
+        state.developerLastActivity = new Date().toISOString();
+        await saveState(state);
+      }
+    });
+    api.on("subagent_ended", async (event) => {
+      const projectPath = await projectForSession(event.targetSessionKey);
+      if (!projectPath) return;
+      const state = await loadState(projectPath);
+      if (
+        state.developerSessionKey === event.targetSessionKey &&
+        (!event.runId || !state.developerRunId || event.runId === state.developerRunId)
+      ) {
+        state.developerSessionKey = undefined;
+        state.developerSpawned = false;
+        state.developerRunId = undefined;
+        state.lastChildOutcome = event.outcome ?? event.reason;
+        state.recoveryPending = true;
+        await saveState(state);
+        // Core delivers the completion event; the next prompt requires reconciliation.
+      }
+      if (state.qaSessionKey === event.targetSessionKey) {
+        state.qaSessionKey = undefined;
+        await saveState(state);
+      }
+    });
 
     api.on("before_prompt_build", async (event, ctx) => {
       const projectPath = await projectForSession(ctx.sessionKey);
@@ -72,7 +111,16 @@ export default definePluginEntry({
       const note = unityWaitExhaustedNote(
         `${event.prompt ?? ""}\n${event.currentUserMessage ?? ""}`,
       );
-      return { prependContext: [stateSummary(state), note].filter(Boolean).join("\n\n") };
+      const progress = projectPath
+        ? await readFile(path.join(projectPath, ".openclaw", "TASK_PROGRESS.md"), "utf8").catch(
+            () => "",
+          )
+        : "";
+      return {
+        prependContext: [stateSummary(state), note, progress.slice(0, 5000)]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
     });
 
     api.on("before_tool_call", async (event, ctx) => {
@@ -103,7 +151,23 @@ export default definePluginEntry({
         const allow = () => (desktopParams ? { params: desktopParams } : undefined);
         const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
         const projectPath = located && (await canPersist(located)) ? located : undefined;
-        if (projectPath && ctx.sessionKey) {
+        const existingBinding = await projectForSession(ctx.sessionKey);
+        if (
+          projectPath &&
+          existingBinding &&
+          roleForAgent(ctx.agentId) !== "manager" &&
+          path.resolve(existingBinding).toLowerCase() !== path.resolve(projectPath).toLowerCase()
+        ) {
+          return {
+            block: true,
+            blockReason: `Assigned project is ${existingBinding}; do not switch to ${projectPath}.`,
+          };
+        }
+        if (
+          projectPath &&
+          ctx.sessionKey &&
+          (!existingBinding || existingBinding !== projectPath)
+        ) {
           const role = roleForAgent(ctx.agentId);
           if (role) {
             await bindSession(ctx.sessionKey, projectPath, role);
@@ -112,13 +176,64 @@ export default definePluginEntry({
         const spawn = spawnOf(event.toolName, event.params);
         if (spawn) {
           const stateForSpawn = projectPath ? await loadState(projectPath) : undefined;
+          // Reconcile persisted status as well as hooks; this also repairs bindings
+          // left over after a Gateway restart or a lost terminal event.
+          if (stateForSpawn?.developerSessionKey) {
+            try {
+              const entry = await api.runtime.agent.session.getSessionEntryAsync({
+                agentId: "developer",
+                sessionKey: stateForSpawn.developerSessionKey,
+                readConsistency: "latest",
+              });
+              if (
+                entry?.status &&
+                ["done", "failed", "interrupted", "killed", "timeout"].includes(entry.status)
+              ) {
+                stateForSpawn.lastChildOutcome = entry.status;
+                stateForSpawn.developerSessionKey = undefined;
+                stateForSpawn.developerRunId = undefined;
+                stateForSpawn.developerSpawned = false;
+                stateForSpawn.recoveryPending = true;
+                await saveState(stateForSpawn);
+              }
+            } catch {
+              /* unknown status: keep binding and ask manager to inspect */
+            }
+          }
           const reason = spawnBlockReason(
             spawn.agentId,
             stateForSpawn?.stage,
-            Boolean(stateForSpawn?.developerSessionKey || stateForSpawn?.developerSpawned),
+            Boolean(stateForSpawn?.developerSessionKey),
           );
           if (reason) {
-            return { block: true, blockReason: reason };
+            return {
+              block: true,
+              blockReason: `${reason} Session: ${stateForSpawn?.developerSessionKey ?? "none"}; last activity: ${stateForSpawn?.developerLastActivity ?? "unknown"}. Inspect subagents list; continue or stop that specific session.`,
+            };
+          }
+          if (spawn.agentId === "qa" && stateForSpawn?.developerSessionKey) {
+            return {
+              block: true,
+              blockReason: `Developer ${stateForSpawn.developerSessionKey} is active; wait for terminal result before independent QA.`,
+            };
+          }
+          if (stateForSpawn?.recoveryPending && spawn.agentId === "developer") {
+            return {
+              block: true,
+              blockReason:
+                "Previous developer ended. Call workflow_inspect, inspect scene/diff and run existing build (QA may inspect it), then record recovery via workflow_inspect with recoveryNote before assigning only missing work.",
+            };
+          }
+          if (projectPath && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
+            const task = `Assigned product root: ${projectPath}. Studio is instructions only. HEAD: ${(await gitHead(projectPath)) ?? "unborn"}; dirty: ${await gitDirty(projectPath)}. Existing build: ${stateForSpawn?.buildPath ?? "none"}. Read .openclaw/TASK_PROGRESS.md if present; inspect existing work first.\n${spawn.task}`;
+            if (event.toolName === "sessions_spawn") return { params: { ...event.params, task } };
+            const key = event.params.args ? "args" : "arguments";
+            return {
+              params: {
+                ...event.params,
+                [key]: { ...(event.params[key] as Record<string, unknown>), task },
+              },
+            };
           }
         }
         if (!projectPath) {
@@ -127,12 +242,6 @@ export default definePluginEntry({
         let state = await loadState(projectPath);
         state = clearFixedBlocks(state, await mtimesFor(state));
         await saveState(state);
-        if (shell && /build\s+run/i.test(shell) && !state.compileVerified) {
-          return {
-            block: true,
-            blockReason: "Build is blocked until workflow_advance confirms COMPILED.",
-          };
-        }
         const repeat = repeatBlockReason(state, shell ? "exec" : event.toolName, shell ?? command);
         if (repeat) {
           return { block: true, blockReason: repeat };
@@ -165,11 +274,30 @@ export default definePluginEntry({
         return;
       }
       const text = `${textOf(event.result)}\n${event.error ?? ""}`;
-      const spawn = spawnOf(event.toolName, event.params);
-      if (spawn?.agentId === "developer" && text.includes("agent:developer:")) {
+      if (ctx.agentId === "developer") {
         const state = await loadState(projectPath);
-        state.developerSpawned = true;
+        state.developerLastActivity = new Date().toISOString();
         await saveState(state);
+      }
+      // Only actual execution output can produce a compiler diagnostic, not file reads/writes.
+      const executedShell = shellCommand(event.toolName, event.params);
+      if (
+        executedShell &&
+        !/\bunity(?:\.exe)?\b.*(?:recompile|build run|script eval|test run)/i.test(executedShell)
+      )
+        return;
+      if (
+        !executedShell &&
+        !/^(unity_execute_script|unity_build_windows)$/.test(event.toolName) &&
+        !(
+          event.toolName === "dispatch_action" &&
+          /(?:^|:)unity_(?:execute_script|build_windows)$/.test(stringValue(event.params.id) ?? "")
+        )
+      )
+        return;
+      if (/script recompile_status/i.test(command) && !event.error && !parseCompile(text).failed) {
+        await saveState(clearAfterCompile(await loadState(projectPath)));
+        return;
       }
       const failure = observeFailure(event.toolName, text, command);
       if (!failure) {
@@ -198,7 +326,7 @@ function workflowAdvanceTool(api: Api, editorVersion: string) {
     name: "workflow_advance",
     label: "Workflow advance",
     description:
-      "Advance one Unity workflow stage only after files and CLI output prove it. This is the only way to record PROJECT_READY, IMPLEMENTED, COMPILED, EDITOR_VERIFIED, COMMITTED, BUILD_VERIFIED, or QA_PASSED. A written claim of success is ignored.",
+      "Record optional diagnostic evidence in any order. QA_PASSED requires a verified build and fresh screenshot, plus only the user-requested criteria. No mandatory PlayMode tests for static tasks.",
     parameters: Type.Object(
       {
         projectPath: Type.String(),
@@ -233,18 +361,23 @@ function workflowAdvanceTool(api: Api, editorVersion: string) {
         return jsonResult({ ok: false, reason: "stage is required" });
       }
       const state = await loadState(projectPath);
-      const compile =
+      const compileResult =
         stage === "COMPILED"
-          ? parseCompile((await unity(projectPath, ["script", "recompile_status"], 60_000)).stdout)
+          ? await unity(projectPath, ["script", "recompile_status"], 30_000)
           : undefined;
-      const tests =
-        stage === "EDITOR_VERIFIED"
-          ? parseTests((await unity(projectPath, ["test", "status"], 60_000)).stdout)
-          : undefined;
-      const build =
+      const compile = compileResult ? parseCompile(compileResult.stdout) : undefined;
+      if (compileResult && compileResult.code !== 0 && compile) compile.failed = true;
+      const buildProbe =
         stage === "BUILD_VERIFIED"
-          ? parseBuild((await unity(projectPath, ["build", "status"], 60_000)).stdout)
+          ? await unity(projectPath, ["build", "status"], 30_000)
           : undefined;
+      const build = buildProbe?.code === 0 ? parseBuild(buildProbe.stdout) : undefined;
+      if (build && (!state.buildId || state.buildId !== build.id))
+        return jsonResult({
+          ok: false,
+          reason:
+            "Build status does not match recorded build ID. Use unity_build_windows for a fresh build.",
+        });
       const facts = await collectFacts({
         projectPath,
         expectedEditorVersion: editorVersion,
@@ -258,8 +391,6 @@ function workflowAdvanceTool(api: Api, editorVersion: string) {
         buildId: build?.id ?? state.buildId,
         compilationFailed: compile?.failed,
         compileErrors: compile?.errors,
-        testsPassed: tests?.passed,
-        testsFailed: tests?.failed,
       });
       const result = advance(
         state,
@@ -425,10 +556,9 @@ function buildWindowsTool() {
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
       const state = await loadState(projectPath);
-      const compile = parseCompile(
-        (await unity(projectPath, ["script", "recompile_status"], 90_000)).stdout,
-      );
-      if (compile.failed) {
+      const compileStatus = await unity(projectPath, ["script", "recompile_status"], 30_000);
+      const compile = parseCompile(compileStatus.stdout);
+      if (compileStatus.code !== 0 || compile.failed) {
         state.compileVerified = false;
         state.lastError = compile.errors.join("; ");
         await saveState(state);
@@ -438,12 +568,31 @@ function buildWindowsTool() {
           reason: "Compilation is not clean.",
         });
       }
-      const outputExe = path.resolve(
+      Object.assign(state, clearAfterCompile(state));
+      const outputExe = resolveInside(
         projectPath,
         stringValue(params.outputExe) ??
-          path.join("Builds", "StandaloneWindows64", `${path.basename(projectPath)}.exe`),
+          path.join("Builds", `Windows-${Date.now()}`, `${path.basename(projectPath)}.exe`),
       );
+      if (!outputExe || !outputExe.toLowerCase().endsWith(".exe"))
+        return jsonResult({
+          ok: false,
+          reason: "outputExe must be inside project and end in .exe",
+        });
+      if ((await fileExists(outputExe)) || (await fileExists(dataDirForExe(outputExe))))
+        return jsonResult({
+          ok: false,
+          reason: "Use a fresh output folder, never overwrite the previous build.",
+        });
+      state.buildVerified = false;
+      state.qaVerified = false;
+      state.buildPath = outputExe;
+      state.buildId = undefined;
+      state.exeSha256 = undefined;
+      await saveState(state);
       await mkdir(path.dirname(outputExe), { recursive: true });
+      const startHead = await gitHead(projectPath);
+      const startDirty = await gitDirty(projectPath);
       const built = await unity(
         projectPath,
         [
@@ -464,7 +613,7 @@ function buildWindowsTool() {
         (!status.result || /running|queued|progress/i.test(status.result)) &&
         Date.now() < deadline
       ) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await new Promise((resolve) => setTimeout(resolve, 15000));
         status = parseBuild((await unity(projectPath, ["build", "status"], 30_000)).stdout);
       }
       const statusText = `${built.stdout}\nresult: ${status.result ?? "missing"} id: ${status.id ?? "none"}`;
@@ -473,9 +622,26 @@ function buildWindowsTool() {
       const dataOk = await fileExists(dataDirForExe(outputExe));
       state.buildPath = outputExe;
       state.buildId = status.id;
-      state.buildVerified = false;
+      const ok =
+        built.code === 0 && status.result === "Succeeded" && exeOk && exeSize > 0 && dataOk;
+      const head = await gitHead(projectPath);
+      state.buildVerified = Boolean(
+        ok && head && head === startHead && !startDirty && !(await gitDirty(projectPath)),
+      );
+      if (state.buildVerified) {
+        state.stage = "BUILD_VERIFIED";
+        state.commitSha = head;
+        state.exeSha256 = await sha256File(outputExe);
+        state.recoveryPending = false;
+      }
       await saveState(state);
-      const ok = status.result === "Succeeded" && exeOk && exeSize > 0 && dataOk;
+      const checkpoint = path.join(projectPath, ".openclaw", "TASK_PROGRESS.md");
+      const previous = await readFile(checkpoint, "utf8").catch(() => "");
+      await writeFile(
+        checkpoint,
+        `${previous}\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
+        "utf8",
+      );
       return jsonResult({
         ok,
         result: status.result ?? "missing",
@@ -484,8 +650,55 @@ function buildWindowsTool() {
         dataDir: dataDirForExe(outputExe),
         output: trim(statusText),
         reason: ok
-          ? "Build files exist. Call workflow_advance BUILD_VERIFIED after COMMITTED."
+          ? "Build succeeded. Give QA the exact outputExe and requested acceptance criteria."
           : "Build did not produce a verified player.",
+      });
+    },
+  };
+}
+
+function inspectTool() {
+  return {
+    name: "workflow_inspect",
+    label: "Inspect existing Unity work",
+    description:
+      "Read actual Git status and build evidence before reassigning implementation. After reviewing scene and launching existing build when available, provide recoveryNote describing what is still missing.",
+    parameters: Type.Object({
+      projectPath: Type.String(),
+      recoveryNote: Type.Optional(Type.String()),
+    }),
+    execute: async (_id: string, params: Record<string, unknown>) => {
+      const projectPath = path.resolve(stringValue(params.projectPath) ?? "");
+      if (!(await canPersist(projectPath)))
+        return jsonResult({ ok: false, reason: "Unknown Unity project" });
+      const state = await loadState(projectPath);
+      const status = await runCommand("git", ["-C", projectPath, "status", "--short"], 15000);
+      const diff = await runCommand("git", ["-C", projectPath, "diff", "--stat"], 15000);
+      const progressPath = path.join(projectPath, ".openclaw", "TASK_PROGRESS.md");
+      const progress = await readFile(progressPath, "utf8").catch(() => "");
+      const note = stringValue(params.recoveryNote);
+      if (note && !status.code && !diff.code) {
+        state.recoveryPending = false;
+        await mkdir(path.dirname(progressPath), { recursive: true });
+        await writeFile(
+          progressPath,
+          `${progress}\n\n## Recovery ${new Date().toISOString()}\n${note}\n`,
+          "utf8",
+        );
+        await saveState(state);
+      }
+      return jsonResult({
+        ok: status.code === 0 && diff.code === 0,
+        recoveryRecorded: Boolean(note && !status.code && !diff.code),
+        projectPath,
+        head: await gitHead(projectPath),
+        gitStatus: status.stdout || status.stderr,
+        diff: diff.stdout,
+        state: publicState(state),
+        buildExists: Boolean(state.buildPath && (await fileExists(state.buildPath))),
+        dataExists: Boolean(state.buildPath && (await fileExists(dataDirForExe(state.buildPath)))),
+        progress: progress.slice(-5000),
+        next: "Inspect scene and launch existing build before changing it; assign only missing criteria.",
       });
     },
   };

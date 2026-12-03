@@ -31,7 +31,9 @@ export async function runCommand(
     });
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill();
     }, timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -46,7 +48,13 @@ export async function runCommand(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code: code ?? 1, stdout, stderr });
+      resolve({
+        code: timedOut ? 124 : (code ?? 1),
+        stdout,
+        stderr: timedOut
+          ? `${stderr}\nTimed out after ${timeoutMs}ms; inspect PID/editor/log before retrying.`
+          : stderr,
+      });
     });
   });
 }
@@ -188,7 +196,7 @@ export async function gitDirty(projectPath: string): Promise<boolean> {
     ["-C", projectPath, "status", "--porcelain", "--", "Assets", "Packages", "ProjectSettings"],
     15_000,
   );
-  return result.stdout.trim().length > 0;
+  return result.code !== 0 || result.stdout.trim().length > 0;
 }
 
 export async function commitTimeMs(projectPath: string): Promise<number | undefined> {
@@ -333,9 +341,8 @@ export async function collectFacts(input: {
     screenshotsNewerThanExe:
       exeMtime !== undefined &&
       beforeMtime !== undefined &&
-      afterMtime !== undefined &&
       beforeMtime >= exeMtime &&
-      afterMtime >= exeMtime,
+      (afterMtime === undefined || afterMtime >= exeMtime),
   };
 }
 

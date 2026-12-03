@@ -10,7 +10,8 @@
       "workflow_advance",
       "unity_create_project",
       "unity_execute_script",
-      "unity_build_windows"
+      "unity_build_windows",
+      "workflow_inspect"
     ]
   },
   "configSchema": {

@@ -198,3 +198,21 @@ test("an empty status completion tells the agent not to wait again", () => {
     /will not help/,
   );
 });
+
+test("healthy editor wait becomes a bounded status snapshot", async () => {
+  const command = 'unity status --until-ready --project-path "D:\\Projects\\Project 2"';
+  const result = await decideUnityDesktop({
+    command,
+    toolName: "exec",
+    params: { command },
+    readDesktop: async () => ({
+      ...desktop,
+      processes: desktop.processes.map((p) => ({ ...p, sessionId: desktop.consoleSessionId })),
+    }),
+    listNodes: async () => [],
+    stopOffscreen: async () => {},
+  });
+  assert.equal(result.blockReason, undefined);
+  assert.equal(result.params?.timeoutSeconds, 35);
+  assert.doesNotMatch(String(result.params?.command), /until-ready/);
+});

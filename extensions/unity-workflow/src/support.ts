@@ -31,7 +31,7 @@ export async function wakeFor(
     target === "developer"
       ? `QA failed ${state.projectPath}. ${reason} Fix the game, commit, run unity_build_windows, and workflow_advance from the current stage. Do not recreate the project.`
       : target === "qa"
-        ? `Build verified for ${state.projectPath} at ${state.buildPath ?? "the recorded exe"} sha ${state.commitSha ?? "unknown"} hash ${state.exeSha256 ?? "unknown"}. Test this exe with a real click and call workflow_advance QA_PASSED.`
+        ? `Build verified for ${state.projectPath} at ${state.buildPath ?? "the recorded exe"} sha ${state.commitSha ?? "unknown"} hash ${state.exeSha256 ?? "unknown"}. Verify only the assigned acceptance criteria and call workflow_advance QA_PASSED with a fresh screenshot; use actual input only when requested.`
         : reason;
   const message =
     preferred || target === "manager"
@@ -89,29 +89,35 @@ export async function resolveProject(
   command: string,
   sessionKey: string | undefined,
 ): Promise<string | undefined> {
+  const bound = await projectForSession(sessionKey);
+  // Explicit new project assignment wins; a bound path is the fallback, not a permanent manager lock.
   const direct = stringValue(params.projectPath) ?? stringValue(nested(params, "projectPath"));
   if (direct) {
     return path.resolve(direct);
   }
+  const shell = shellCommand(toolName, params) ?? command;
   const fromCommand =
-    command.match(/--project-path\s+"([^"]+)"/i)?.[1] ??
-    command.match(/--project-path\s+(\S+)/i)?.[1];
+    shell.match(/--project-path\s+"([^"]+)"/i)?.[1] ?? shell.match(/--project-path\s+(\S+)/i)?.[1];
   if (fromCommand) {
-    return path.resolve(fromCommand);
+    return path.resolve(bound ?? process.cwd(), fromCommand);
   }
-  const fromOutput = stringValue(params.outputDir);
-  const name = stringValue(params.name);
+  const fromOutput = stringValue(params.outputDir) ?? stringValue(nested(params, "outputDir"));
+  const name = stringValue(params.name) ?? stringValue(nested(params, "name"));
   if (fromOutput && name) {
     return path.join(path.resolve(fromOutput), name);
+  }
+  const requestedPath = stringValue(params.path) ?? stringValue(nested(params, "path"));
+  if (requestedPath && path.isAbsolute(requestedPath)) {
+    const enclosing = await enclosingUnityProject(requestedPath);
+    if (enclosing) return enclosing;
   }
   const spawned = spawnOf(toolName, params);
   if (spawned?.task) {
     const found = projectPathFromText(spawned.task);
-    if (found) {
-      return found;
-    }
+    if (found && (await canPersist(found))) return found;
+    if (bound) return bound;
   }
-  return await projectForSession(sessionKey);
+  return bound;
 }
 
 export function spawnOf(
@@ -219,7 +225,11 @@ export function parseCompile(text: string): { failed: boolean; errors: string[] 
     };
   }
   const failedFlag = /compilationFailed:\s*true|"compilationFailed"\s*:\s*true/.test(text);
-  return { failed: failedFlag || errors.length > 0, errors };
+  const pending = /(?:isCompiling|compiling|inProgress)"?\s*:\s*true/i.test(text);
+  return {
+    failed: failedFlag || pending || errors.length > 0,
+    errors: pending ? [...errors, "Compilation still running"] : errors,
+  };
 }
 
 export function parseTests(text: string): { passed: number; failed: number } {
@@ -244,6 +254,15 @@ export function parseBuild(text: string): { result?: string; id?: string } {
 export function publicState(state: WorkflowState) {
   return {
     stage: state.stage,
+    lifecycle: state.qaVerified
+      ? "SUCCESS"
+      : state.buildVerified
+        ? "READY_FOR_QA"
+        : state.stage === "BLOCKED"
+          ? "BLOCKED"
+          : "IN_PROGRESS",
+    editorVerified: state.editorVerified ?? false,
+    recoveryPending: state.recoveryPending ?? false,
     compileVerified: state.compileVerified,
     buildVerified: state.buildVerified,
     qaVerified: state.qaVerified,
@@ -255,14 +274,26 @@ export function publicState(state: WorkflowState) {
 }
 
 export function textOf(result: unknown): string {
-  if (typeof result === "string") {
-    return result;
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  const value = result as Record<string, unknown>;
+  if (Array.isArray(value.content)) {
+    const text = value.content
+      .map((part) => {
+        const raw = (part as Record<string, unknown>)?.text;
+        if (typeof raw !== "string") return "";
+        try {
+          return textOf(JSON.parse(raw)) || raw;
+        } catch {
+          return raw;
+        }
+      })
+      .join("\n");
+    if (text.trim()) return text.slice(0, 12000);
   }
-  if (!result || typeof result !== "object") {
-    return "";
-  }
+  if (value.result && typeof value.result === "object") return textOf(value.result);
   try {
-    return JSON.stringify(result).slice(0, 12_000);
+    return JSON.stringify(result).slice(0, 12000);
   } catch {
     return "";
   }

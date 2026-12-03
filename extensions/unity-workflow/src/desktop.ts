@@ -119,7 +119,7 @@ export function unityWaitBlockReason(
 }
 
 export function launchAndWaitBlockReason(): string {
-  return "This command both opens the Editor and waits until it is ready. The gateway's tools run in a Windows session without a desktop, so the Editor would start off-screen and the wait would end with an empty status. Run unity projects open with the project path and without --until-ready; that launch goes to the desktop node. After it returns, run unity status --until-ready --project-path <path>. Do not repeat this combined command.";
+  return "This command both opens the Editor and waits until it is ready. The gateway's tools run in a Windows session without a desktop, so the Editor would start off-screen and the wait would end with an empty status. Run unity projects open with the project path and without --until-ready; that launch goes to the desktop node. After it returns, run unity status --project-path <path> every 30 seconds, inspect progress and dialogs. Do not repeat this combined command.";
 }
 
 export function pickDesktopNode(nodes: DesktopNode[]): { nodeId: string } | { error: string } {
@@ -213,13 +213,24 @@ export async function decideUnityDesktop(input: {
     };
   }
   const onDesktop = snapshot.gatewaySessionId === snapshot.consoleSessionId;
-  if (kind === "launch-and-wait" && !onDesktop) {
+  if (kind === "launch-and-wait") {
     return { blockReason: launchAndWaitBlockReason() };
   }
   const projectPath = projectPathFromUnityCommand(input.command);
   if (kind === "wait" || (kind === "launch-and-wait" && onDesktop)) {
     const reason = unityWaitBlockReason(snapshot, projectPath);
-    return reason ? { blockReason: reason } : {};
+    if (reason) return { blockReason: reason };
+    // Replace unbounded waits with a bounded snapshot. Do not kill the Editor.
+    const command = input.command.replace(/(?:^|\s)--until-ready(?=\s|$)/gi, "");
+    if (input.toolName === "exec")
+      return { params: { ...input.params, command, timeoutSeconds: 35 } };
+    const key = input.params.args ? "args" : "arguments";
+    return {
+      params: {
+        ...input.params,
+        [key]: { ...(input.params[key] as Record<string, unknown>), command, timeoutSeconds: 35 },
+      },
+    };
   }
   if (kind !== "launch" || onDesktop) {
     return {};

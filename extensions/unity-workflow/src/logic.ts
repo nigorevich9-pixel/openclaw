@@ -43,6 +43,11 @@ export type WorkflowState = {
   managerSessionKey?: string;
   developerSessionKey?: string;
   developerSpawned?: boolean;
+  developerRunId?: string;
+  developerLastActivity?: string;
+  recoveryPending?: boolean;
+  lastChildOutcome?: string;
+  editorVerified?: boolean;
   qaSessionKey?: string;
   updatedAt: string;
 };
@@ -134,6 +139,10 @@ export function observeFailure(
   text: string,
   command?: string,
 ): ObservedFailure | null {
+  // Controller denials and echoed historical error codes are not new compiler failures.
+  if (/Blocked .+ after \d+ identical failures|Repeated .+ is blocked/i.test(text)) return null;
+  if (!/error|failed|exception|invalid|safe mode|save scene|unknown|notarget/i.test(text))
+    return null;
   const rule = ERROR_RULES.find((item) => item.re.test(text));
   if (!rule) {
     return null;
@@ -162,7 +171,7 @@ export function immediateBlockReason(command: string): string | null {
 }
 
 export function fingerprintOf(failure: ObservedFailure): string {
-  return `${failure.toolName}|${failure.code}|${failure.file ?? ""}`;
+  return `${/^CS\d+/.test(failure.code) ? "compile" : failure.toolName}|${failure.code}|${failure.file ?? ""}`;
 }
 
 export function noteFailure(
@@ -188,6 +197,14 @@ export function noteFailure(
     };
     next.failures.push(record);
   }
+  if (
+    fileMtimeMs !== undefined &&
+    record.fileMtimeMs !== undefined &&
+    fileMtimeMs !== record.fileMtimeMs
+  ) {
+    record.count = 0;
+    next.blockedFingerprints = next.blockedFingerprints.filter((item) => item !== fingerprint);
+  }
   record.count += 1;
   record.command = failure.command ?? record.command;
   record.file = failure.file ?? record.file;
@@ -196,6 +213,11 @@ export function noteFailure(
   }
   next.consecutiveFailures = record.count;
   next.lastError = failure.code;
+  if (/^CS\d+/.test(failure.code)) {
+    next.compileVerified = false;
+    next.buildVerified = false;
+    next.qaVerified = false;
+  }
   next.failedFile = record.file;
   if (record.count < LOOP_LIMIT || next.blockedFingerprints.includes(fingerprint)) {
     return { state: next, blocked: false };
@@ -221,7 +243,7 @@ export function clearFixedBlocks(
       return true;
     }
     const current = mtimes[record.file];
-    return current === undefined || current <= record.fileMtimeMs;
+    return current !== undefined && current <= record.fileMtimeMs;
   });
   if (stillBlocked.length === state.blockedFingerprints.length) {
     return state;
@@ -244,50 +266,45 @@ export function repeatBlockReason(
   toolName: string,
   command = "",
 ): string | null {
-  const normalized = command.toLowerCase();
-  for (const fingerprint of state.blockedFingerprints) {
-    const record = state.failures.find((item) => item.fingerprint === fingerprint);
-    if (!record) {
-      continue;
-    }
-    const mentionsFile = record.file ? normalized.includes(record.file.toLowerCase()) : false;
-    const inlineEval =
-      record.code === "INVALID_COMMAND_ARGS" &&
-      toolName === "exec" &&
-      normalized.includes("script eval") &&
-      !normalized.includes("--file");
-    const compiler = /^CS\d+/.test(record.code);
-    const compileRelated =
-      compiler &&
-      (toolName === "unity_build_windows" ||
-        normalized.includes("build run") ||
-        normalized.includes("script recompile") ||
-        normalized.includes("test run") ||
-        mentionsFile);
-    const buildAgain =
-      (record.code === "BUILD_FAILED" || record.code === "BUILD_UNKNOWN") &&
-      (toolName === "unity_build_windows" || normalized.includes("build run"));
-    const sameCommand =
-      record.command !== undefined &&
-      normalizeCommand(record.command) === normalizeCommand(command) &&
-      command.length > 0;
-    if (mentionsFile || inlineEval || compileRelated || buildAgain || sameCommand) {
-      return (
-        state.blockedReason ??
-        `Repeated ${record.code} is blocked. Change the approach before retrying.`
-      );
-    }
+  // Never block diagnostic probes, source edits or fresh compilation. Only prevent
+  // repeating a failed build strategy until a clean compile has been observed.
+  const sameCompile = state.failures.find(
+    (r) =>
+      state.blockedFingerprints.includes(r.fingerprint) &&
+      /^CS\d+/.test(r.code) &&
+      r.file &&
+      r.fileMtimeMs !== undefined,
+  );
+  if (sameCompile && /script\s+recompile(?:\s|$)/i.test(command)) {
+    return `Repeated ${sameCompile.code} is blocked for unchanged ${sameCompile.file}. Inspect source and logs; recompile_status remains available.`;
   }
-  return null;
+  if (!/build\s+run/i.test(command) && toolName !== "unity_build_windows") return null;
+  const blocked = state.failures.find(
+    (r) => state.blockedFingerprints.includes(r.fingerprint) && /^BUILD_/.test(r.code),
+  );
+  return blocked
+    ? `Repeated ${blocked.code} is blocked. Inspect logs and recompile before building again.`
+    : null;
 }
 
-function normalizeCommand(command: string): string {
-  return command.toLowerCase().replace(/\s+/g, " ").trim();
+export function clearAfterCompile(state: WorkflowState): WorkflowState {
+  return touch({
+    ...state,
+    stage: "COMPILED",
+    compileVerified: true,
+    previousStage: undefined,
+    blockedReason: undefined,
+    blockedFingerprints: [],
+    failures: [],
+    consecutiveFailures: 0,
+    lastError: undefined,
+    failedFile: undefined,
+  });
 }
 
 export function spawnBlockReason(
   agentId: string | undefined,
-  stage: WorkflowState["stage"] | undefined,
+  _stage: WorkflowState["stage"] | undefined,
   developerAlreadySpawned = false,
 ): string | null {
   if (!agentId?.trim()) {
@@ -296,9 +313,7 @@ export function spawnBlockReason(
   if (agentId === "developer" && developerAlreadySpawned) {
     return "A developer is already bound to this project. Continue that session instead of spawning another.";
   }
-  if (agentId === "qa" && stage !== "BUILD_VERIFIED") {
-    return "QA can start only after workflow_advance confirms BUILD_VERIFIED.";
-  }
+  // QA may inspect existing output even when diagnostic stages are incomplete.
   return null;
 }
 
@@ -307,18 +322,7 @@ export function advance(
   request: AdvanceRequest,
   facts: AdvanceFacts,
 ): { ok: boolean; state: WorkflowState; reason: string; wake?: "developer" | "qa" | "manager" } {
-  if (state.stage === "BLOCKED") {
-    return {
-      ok: false,
-      state,
-      reason:
-        state.blockedReason ?? "The repeated failure is blocked until the failing file changes.",
-    };
-  }
   if (request.stage === "QA_PASSED" && request.passed === false) {
-    if (state.stage !== "BUILD_VERIFIED" && state.stage !== "QA_PASSED") {
-      return { ok: false, state, reason: "QA can fail a stage only after BUILD_VERIFIED." };
-    }
     const defect = request.defect?.trim();
     if (!defect) {
       return { ok: false, state, reason: "QA FAIL requires a defect description." };
@@ -330,6 +334,7 @@ export function advance(
       buildVerified: false,
       qaVerified: false,
       qaFailed: true,
+      recoveryPending: false,
       exeSha256: undefined,
       buildId: undefined,
       buildPath: undefined,
@@ -343,14 +348,6 @@ export function advance(
     };
   }
 
-  const expected = nextStage(state.stage);
-  if (request.stage !== expected) {
-    return {
-      ok: false,
-      state,
-      reason: `Cannot enter ${request.stage} from ${state.stage}. The next stage is ${expected}.`,
-    };
-  }
   const reason = reject(request, facts, state);
   if (reason) {
     return { ok: false, state, reason };
@@ -362,14 +359,6 @@ export function advance(
     reason: `${request.stage} verified.`,
     wake: request.stage === "BUILD_VERIFIED" && state.qaFailed ? "qa" : undefined,
   };
-}
-
-function nextStage(stage: WorkflowState["stage"]): Stage {
-  if (stage === "NEW" || stage === "BLOCKED") {
-    return "PROJECT_READY";
-  }
-  const index = STAGES.indexOf(stage);
-  return STAGES[Math.min(index + 1, STAGES.length - 1)] ?? "PROJECT_READY";
 }
 
 function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowState): string | null {
@@ -386,8 +375,8 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       }
       return null;
     case "IMPLEMENTED":
-      if (!facts.sceneExists || !facts.scriptExists) {
-        return "IMPLEMENTED requires an existing scene file and gameplay script.";
+      if (!facts.sceneExists) {
+        return "IMPLEMENTED requires an existing scene file.";
       }
       return null;
     case "COMPILED":
@@ -396,12 +385,6 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       }
       return null;
     case "EDITOR_VERIFIED":
-      if (facts.playModeInvokesOnClick) {
-        return "PlayMode evidence still calls onClick.Invoke. That does not verify a pointer click.";
-      }
-      if (facts.testsPassed < 1 || facts.testsFailed !== 0) {
-        return `PlayMode tests are not green (passed=${facts.testsPassed}, failed=${facts.testsFailed}).`;
-      }
       if (!facts.screenshotExists || !facts.screenshotNewerThanScene) {
         return "A game_view screenshot newer than the scene is required.";
       }
@@ -424,34 +407,32 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       if (!facts.exeNewerThanCommit || !facts.exeSha256) {
         return "The exe is older than the committed SHA or has no hash.";
       }
-      if (facts.headSha !== state.commitSha) {
-        return "HEAD moved after COMMITTED. Commit again before building.";
-      }
+      if (!facts.headSha || facts.worktreeDirty)
+        return "Commit source changes before verifying the build.";
       return null;
     case "QA_PASSED":
       if (request.passed !== true) {
         return "QA_PASSED requires passed=true, or passed=false with a defect.";
       }
-      if (!facts.exeSha256 || facts.exeSha256 !== state.exeSha256) {
+      if (!state.buildVerified || !facts.exeSha256 || facts.exeSha256 !== state.exeSha256) {
         return "The exe hash does not match the verified build.";
       }
-      if (facts.headSha !== state.commitSha) {
+      if (facts.worktreeDirty || facts.headSha !== state.commitSha) {
         return "HEAD does not match the verified build SHA.";
       }
-      if (
-        request.scoreBefore === undefined ||
-        request.scoreAfter === undefined ||
-        request.scoreAfter !== request.scoreBefore + 1
-      ) {
-        return "QA must report a score that increases by 1 on the real click.";
-      }
-      if (
-        !facts.beforeExists ||
-        !facts.afterExists ||
-        !facts.screenshotsDiffer ||
-        !facts.screenshotsNewerThanExe
-      ) {
-        return "QA requires two different screenshots taken after this exe was built.";
+      // Static visual tasks need one fresh screenshot; interactive tasks may supply two.
+      if (request.scoreBefore !== undefined || request.scoreAfter !== undefined) {
+        if (
+          request.scoreBefore === undefined ||
+          request.scoreAfter !== request.scoreBefore + 1 ||
+          !facts.beforeExists ||
+          !facts.afterExists ||
+          !facts.screenshotsDiffer ||
+          !facts.screenshotsNewerThanExe
+        )
+          return "Interactive score evidence requires two fresh screenshots and score +1.";
+      } else if (!facts.beforeExists || !facts.screenshotsNewerThanExe) {
+        return "QA requires a fresh screenshot of the running build (beforeScreenshot).";
       }
       return null;
     default:
@@ -460,26 +441,29 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
 }
 
 function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFacts): WorkflowState {
+  if (request.stage === "COMPILED") return clearAfterCompile(state);
   const next = touch({
     ...state,
     qaFailed: request.stage === "BUILD_VERIFIED" ? false : state.qaFailed,
   });
   next.stage = request.stage;
-  if (request.stage === "COMPILED") {
-    next.compileVerified = true;
-  }
+  if (request.stage === "EDITOR_VERIFIED") next.editorVerified = true;
   if (request.stage === "COMMITTED" && facts.headSha) {
     next.commitSha = facts.headSha;
     next.buildVerified = false;
+    next.qaVerified = false;
   }
   if (request.stage === "BUILD_VERIFIED") {
     next.buildVerified = true;
+    next.commitSha = facts.headSha;
+    next.recoveryPending = false;
     next.buildId = facts.buildId;
     next.buildPath = state.buildPath;
     next.exeSha256 = facts.exeSha256;
   }
   if (request.stage === "QA_PASSED") {
     next.qaVerified = true;
+    next.recoveryPending = false;
     next.qaFailed = false;
   }
   return next;
@@ -493,7 +477,7 @@ export function stateSummary(state: WorkflowState | undefined): string {
   if (!state) {
     return [
       "Unity workflow: no project is bound yet.",
-      "Close a stage only with workflow_advance after the files exist.",
+      "Record diagnostic evidence with workflow_advance when needed; do not force every stage.",
       "Use unity_create_project, unity_execute_script, and unity_build_windows.",
       "Do not treat a compaction summary as a successful build.",
     ].join("\n");
@@ -501,7 +485,7 @@ export function stateSummary(state: WorkflowState | undefined): string {
   return [
     "Unity workflow state (authoritative; ignore conflicting summaries):",
     `project: ${state.projectPath}`,
-    `stage: ${state.stage}`,
+    `stage: ${state.stage}; lifecycle: ${state.qaVerified ? "SUCCESS" : state.buildVerified ? "READY_FOR_QA" : state.stage === "BLOCKED" ? "BLOCKED" : "IN_PROGRESS"}`,
     `compileVerified: ${state.compileVerified}`,
     `buildVerified: ${state.buildVerified}`,
     `qaVerified: ${state.qaVerified}`,
@@ -512,6 +496,12 @@ export function stateSummary(state: WorkflowState | undefined): string {
     `failedFile: ${state.failedFile ?? "none"}`,
     `consecutiveFailures: ${state.consecutiveFailures}`,
     state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
+    `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
+    `last child outcome: ${state.lastChildOutcome ?? "none"}`,
+    state.recoveryPending
+      ? "RECOVERY: inspect existing scene, git diff, build and run it before assigning more implementation. Use workflow_inspect."
+      : "",
+    "Stages are optional diagnostic evidence, not a mandatory sequence. Verify only requested acceptance criteria.",
     "A missing exe means the build did not succeed.",
   ].join("\n");
 }

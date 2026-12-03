@@ -7,6 +7,15 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 export function buildNodeShellCommand(command: string, platform?: string | null) {
   const normalized = normalizeLowercaseStringOrEmpty((platform ?? "").trim());
   if (normalized.startsWith("win")) {
+    // cmd.exe may dispatch bare .ps1 paths to their file association (e.g. Notepad)
+    // instead of executing them. Reject rather than silently changing the approved shell.
+    if (/^\s*(?:"[^"]+\.ps1"|[^\s"&|<>]+\.ps1)(?=\s|$)/i.test(command)) {
+      throw new Error(
+        "Windows node exec uses cmd.exe. Invoke PowerShell scripts explicitly: " +
+          'powershell.exe -NoProfile -NonInteractive -File "path\\script.ps1" [args]. ' +
+          "Set timeoutSeconds for the expected command duration.",
+      );
+    }
     return ["cmd.exe", "/d", "/s", "/c", command];
   }
   if (normalized === "darwin" || normalized.startsWith("macos")) {

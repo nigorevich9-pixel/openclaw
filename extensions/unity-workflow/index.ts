@@ -2,6 +2,8 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
+import { readUnityDesktop, stopUnityProcesses } from "./src/desktop-win.js";
+import { decideUnityDesktop, unityWaitExhaustedNote } from "./src/desktop.js";
 import {
   bindSession,
   collectFacts,
@@ -42,6 +44,7 @@ import {
   shellCommand,
   spawnOf,
   stringValue,
+  textOf,
   trim,
   underProjects,
   unity,
@@ -63,10 +66,13 @@ export default definePluginEntry({
     api.registerTool(executeScriptTool(), { name: "unity_execute_script" });
     api.registerTool(buildWindowsTool(), { name: "unity_build_windows" });
 
-    api.on("before_prompt_build", async (_event, ctx) => {
+    api.on("before_prompt_build", async (event, ctx) => {
       const projectPath = await projectForSession(ctx.sessionKey);
       const state = projectPath ? await loadState(projectPath) : undefined;
-      return { prependContext: stateSummary(state) };
+      const note = unityWaitExhaustedNote(
+        `${event.prompt ?? ""}\n${event.currentUserMessage ?? ""}`,
+      );
+      return { prependContext: [stateSummary(state), note].filter(Boolean).join("\n\n") };
     });
 
     api.on("before_tool_call", async (event, ctx) => {
@@ -79,6 +85,22 @@ export default definePluginEntry({
             return { block: true, blockReason: immediate };
           }
         }
+        let desktopParams: Record<string, unknown> | undefined;
+        if (shell && process.platform === "win32") {
+          const decision = await decideUnityDesktop({
+            command: shell,
+            toolName: event.toolName,
+            params: event.params,
+            readDesktop: readUnityDesktop,
+            listNodes: async () => (await api.runtime.nodes.list({ connected: true })).nodes,
+            stopOffscreen: stopUnityProcesses,
+          });
+          if (decision.blockReason) {
+            return { block: true, blockReason: decision.blockReason };
+          }
+          desktopParams = decision.params;
+        }
+        const allow = () => (desktopParams ? { params: desktopParams } : undefined);
         const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
         const projectPath = located && (await canPersist(located)) ? located : undefined;
         if (projectPath && ctx.sessionKey) {
@@ -100,7 +122,7 @@ export default definePluginEntry({
           }
         }
         if (!projectPath) {
-          return;
+          return allow();
         }
         let state = await loadState(projectPath);
         state = clearFixedBlocks(state, await mtimesFor(state));
@@ -115,6 +137,7 @@ export default definePluginEntry({
         if (repeat) {
           return { block: true, blockReason: repeat };
         }
+        return allow();
       } catch (error) {
         api.logger.warn(
           `unity-workflow before_tool_call: ${error instanceof Error ? error.message : "unknown"}`,

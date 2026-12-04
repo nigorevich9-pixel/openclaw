@@ -19,6 +19,7 @@ import {
   workflowDir,
   readEditorVersion,
 } from "./io.js";
+import { knowledgeAdvice } from "./knowledge.js";
 import { advance, clearAfterCompile, markDeveloperProgress } from "./logic.js";
 import {
   canPersist,
@@ -185,7 +186,14 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           "utf8",
         );
       if (result.ok && result.wake) {
-        await wakeFor(api, result.state, result.wake, result.reason);
+        const advice = failed ? knowledgeAdvice(result.state.lastError ?? "") : "";
+        if (advice) api.logger.info("unity-workflow KB auto-retrieval: QA_FAILED");
+        await wakeFor(
+          api,
+          result.state,
+          result.wake,
+          [result.reason, advice].filter(Boolean).join("\n\n"),
+        );
       }
       return jsonResult({
         ok: result.ok,

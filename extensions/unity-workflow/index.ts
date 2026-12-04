@@ -22,6 +22,7 @@ import {
   saveState,
   workflowDir,
 } from "./src/io.js";
+import { knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
   clearAfterCompile,
@@ -201,6 +202,7 @@ export default definePluginEntry({
             ? `Workflow documentation: ${workflowDir(projectPath)}. Manager: write acceptance criteria there and spawn Developer even if the product does not exist. Only Developer may create, edit and build the product. TASK_PROGRESS.md is current notes only; machine state overrides all history.`
             : "",
           stateSummary(state),
+          state?.lastError ? knowledgeAdvice(state.lastError) : "",
           note,
           progress.slice(-5000),
         ]
@@ -228,13 +230,26 @@ export default definePluginEntry({
       if (message.role !== "toolResult" || !Array.isArray(message.content)) return;
       const text = textOf(message);
       const failure = observeFailure(event.toolName ?? "tool", text);
-      if (!failure || text.includes("Unity recovery hint:") || text.includes('"hint":')) return;
+      if (text.includes("Unity KB automatic retrieval")) return;
+      const advice =
+        failure || message.isError ? knowledgeAdvice((failure?.code ?? "") + "\n" + text) : "";
+      if (!failure && !advice) return;
+      if (advice)
+        api.logger.info(
+          `unity-workflow KB auto-retrieval: ${failure?.code ?? "tool error"}; ${advice.match(/^Source: .+$/gm)?.join(", ")}`,
+        );
+      if (!advice && (text.includes("Unity recovery hint:") || text.includes('"hint":'))) return;
       return {
         message: {
           ...message,
           content: [
             ...message.content,
-            { type: "text" as const, text: `Unity recovery hint: ${failureHint(failure.code)}` },
+            {
+              type: "text" as const,
+              text: [failure ? `Unity recovery hint: ${failureHint(failure.code)}` : "", advice]
+                .filter(Boolean)
+                .join("\n\n"),
+            },
           ],
         },
       };

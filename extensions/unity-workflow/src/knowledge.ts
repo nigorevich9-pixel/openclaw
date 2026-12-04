@@ -1,0 +1,51 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+export const UNITY_KB = "D:/Projects/unity-game-studio/knowledge-base";
+const rules: Array<[RegExp, string]> = [
+  [/TMP_Settings|defaultFontAsset|TMP_DEFAULT_FONT_NULL/i, "errors/TMP_DEFAULT_FONT_NULL.md"],
+  [/\bCS\d{4}\b/i, "errors/COMPILER_ERRORS.md"],
+  [
+    /EDITOR_NOT_READY|PIPELINE_UNAVAILABLE|SCRIPT_TIMEOUT|COMPILE_STATUS_UNAVAILABLE|SAFE_MODE/i,
+    "errors/EDITOR_PIPELINE_NOT_READY.md",
+  ],
+  [/PROJECT_ALREADY_EXISTS|project already exists/i, "errors/PROJECT_ALREADY_EXISTS.md"],
+  [/INVALID_COMMAND_ARGS/i, "errors/INVALID_COMMAND_ARGS.md"],
+  [
+    /COMPUTER_DRIVER_UNAVAILABLE|COMPUTER_STALE_OBSERVATION/i,
+    "errors/COMPUTER_DRIVER_UNAVAILABLE.md",
+  ],
+  [
+    /blank screen|blue screen|black screen|empty scene|invisible|missing (?:sprites|figures|text)|not visible|синий экран|черный экран|чёрный экран|не видны|не отображаются/i,
+    "errors/BLANK_SCREEN_INVISIBLE_OBJECTS.md",
+  ],
+  [
+    /NullReferenceException|MissingReferenceException|UnassignedReferenceException/i,
+    "errors/SCRIPT_REFERENCES_AND_NULL.md",
+  ],
+  [
+    /Resources\.Load|sprite null|could not (?:find|load) sprite/i,
+    "errors/ASSET_LOADING_AND_IMPORT.md",
+  ],
+  [
+    /click.*(?:not working|does not|failed)|score.*(?:not increment|does not)|InputSystemUIInputModule|StandaloneInputModule|клик не работает|счётчик не увеличивается/i,
+    "errors/INPUT_NOT_WORKING.md",
+  ],
+  [/SAVE_SCENE_DIALOG|SaveScene|changes.*lost/i, "errors/EDITOR_RUNTIME_AND_SCENE_PERSISTENCE.md"],
+  [/BUILD_FAILED|BUILD_UNKNOWN/i, "recipes/SCENE-SAVE-AND-BUILD.md"],
+];
+
+export function knowledgeAdvice(symptom: string, root = UNITY_KB): string {
+  const matches = rules.filter(([pattern]) => pattern.test(symptom)).slice(0, 2);
+  const hits = matches.flatMap(([, relative]) => {
+    try {
+      const article = readFileSync(path.join(root, relative), "utf8");
+      return [`Source: ${relative}\n${article.slice(0, 3600)}`];
+    } catch {
+      return [];
+    }
+  });
+  return hits.length
+    ? `Unity KB automatic retrieval (diagnostic candidates; verify against fresh evidence):\n${hits.join("\n\n")}`
+    : "";
+}

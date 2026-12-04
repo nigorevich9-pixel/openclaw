@@ -9,7 +9,6 @@ import {
   fileMtime,
   loadState,
   projectForSession,
-  rememberSessionProject,
   roleForAgent,
   saveState,
   workflowDir,
@@ -19,13 +18,13 @@ import {
   clearAfterCompile,
   immediateBlockReason,
   failureHint,
-  operationOf,
   noteFailure,
   observeFailure,
   repeatBlockReason,
   spawnBlockReason,
   stateSummary,
 } from "./src/logic.js";
+import { managerBlockReason } from "./src/manager-policy.js";
 import {
   canPersist,
   commandOf,
@@ -117,7 +116,7 @@ export default definePluginEntry({
         return;
       }
       const project = await projectForSession(event.sessionKey ?? ctx.sessionKey);
-      if (!project || !(await canPersist(project))) {
+      if (!project) {
         return;
       }
       const state = await loadState(project);
@@ -138,7 +137,7 @@ export default definePluginEntry({
         return;
       }
       const project = await projectForSession(ctx.sessionKey);
-      if (!project || !(await canPersist(project))) {
+      if (!project) {
         return;
       }
       const state = await loadState(project);
@@ -170,7 +169,7 @@ export default definePluginEntry({
       if (!projectPath && ctx.agentId === "main" && ctx.sessionKey) {
         projectPath = requestedUnityRoot(event.currentUserMessage ?? "");
         if (projectPath) {
-          await rememberSessionProject(ctx.sessionKey, projectPath);
+          await bindSession(ctx.sessionKey, projectPath, "manager");
           await mkdir(workflowDir(projectPath), { recursive: true });
         }
       }
@@ -187,7 +186,7 @@ export default definePluginEntry({
       return {
         prependContext: [
           projectPath
-            ? `Workflow documentation: ${workflowDir(projectPath)}. Write acceptance criteria there, never create the product directory before unity_create_project. TASK_PROGRESS.md is current notes only; machine state overrides all history.`
+            ? `Workflow documentation: ${workflowDir(projectPath)}. Manager: write acceptance criteria there and spawn Developer even if the product does not exist. Only Developer may create, edit and build the product. TASK_PROGRESS.md is current notes only; machine state overrides all history.`
             : "",
           stateSummary(state),
           note,
@@ -230,6 +229,15 @@ export default definePluginEntry({
     });
     api.on("before_tool_call", async (event, ctx) => {
       try {
+        const assigned = await projectForSession(ctx.sessionKey);
+        if (ctx.agentId === "main" && assigned) {
+          const reason = managerBlockReason(
+            event.toolName,
+            event.params,
+            await loadState(assigned),
+          );
+          if (reason) return { block: true, blockReason: reason };
+        }
         const command = commandOf(event.toolName, event.params);
         const shell = shellCommand(event.toolName, event.params);
         if (shell) {
@@ -280,20 +288,16 @@ export default definePluginEntry({
         }
         const spawn = spawnOf(event.toolName, event.params);
         if (spawn) {
-          if (
-            ctx.agentId === "main" &&
-            !projectPath &&
-            ["developer", "qa"].includes(spawn.agentId ?? "")
-          ) {
+          const spawnProject = located;
+          if (ctx.agentId === "main" && spawnProject && !projectPath && spawn.agentId === "qa") {
             return {
               block: true,
-              blockReason: `Initialize the requested product before spawning. Example dispatch_action ${JSON.stringify({ id: "unity_create_project", args: { name: path.basename(located ?? "my-game"), outputDir: path.dirname(located ?? "D:/Projects/my-game") } })}. Never choose an alternate root.`,
+              blockReason: "Developer must initialize the assigned project before QA.",
             };
           }
-          const stateForSpawn = projectPath ? await loadState(projectPath) : undefined;
+          const stateForSpawn = spawnProject ? await loadState(spawnProject) : undefined;
           if (
             stateForSpawn &&
-            projectPath &&
             ctx.agentId === "main" &&
             ctx.sessionKey &&
             !stateForSpawn.managerSessionKey
@@ -355,9 +359,9 @@ export default definePluginEntry({
                 'Previous developer ended. Call dispatch_action {id: "workflow_inspect", args: {projectPath: assignedRoot}}. If no build exists, inspection records recovery automatically; then spawn developer with only missing work. If a build exists, inspect it and supply recoveryNote. Do not implement it yourself.',
             };
           }
-          if (projectPath && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
-            const docs = workflowDir(projectPath);
-            const context = `Assigned product root: ${projectPath}. Studio is instructions only. Read ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} and ${path.join(docs, "TASK_PROGRESS.md")}; inspect existing work first. ${spawn.agentId === "qa" ? `Test exact recorded build ${stateForSpawn?.buildPath ?? "none"}; on FAIL call workflow_advance with defect and playerLog (fresh error excerpt or explicit reason unavailable).` : stateForSpawn?.qaFailed ? "Read the fresh QA Player.log and diagnose the concrete cause before rebuilding." : ""}`;
+          if (spawnProject && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
+            const docs = workflowDir(spawnProject);
+            const context = `Assigned product root: ${spawnProject}. Developer owns physical project initialization if absent (unity_create_project with exact name and parent). Studio is instructions only. Read ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} and ${path.join(docs, "TASK_PROGRESS.md")}; inspect existing work first. ${spawn.agentId === "qa" ? `Test exact recorded build ${stateForSpawn?.buildPath ?? "none"}; on FAIL call workflow_advance with defect and playerLog (fresh error excerpt or explicit reason unavailable).` : stateForSpawn?.qaFailed ? "Read the fresh QA Player.log and diagnose the concrete cause before rebuilding." : ""}`;
             const criteria = await readFile(
               path.join(docs, "ACCEPTANCE_CRITERIA.md"),
               "utf8",
@@ -389,21 +393,6 @@ export default definePluginEntry({
         let state = await loadState(projectPath);
         state = clearFixedBlocks(state, await mtimesFor(state));
         await saveState(state);
-        const op = operationOf(shell ? "exec" : event.toolName, shell ?? command);
-        if (
-          ctx.agentId === "main" &&
-          (state.recoveryPending ||
-            ["error", "failed", "timeout", "interrupted", "killed"].includes(
-              state.lastChildOutcome ?? "",
-            )) &&
-          ["script_eval", "build", "recompile"].includes(op)
-        ) {
-          return {
-            block: true,
-            blockReason:
-              "Manager recovery: call workflow_inspect and reassign missing implementation to Developer. Do not take over Unity coding.",
-          };
-        }
         const repeat = repeatBlockReason(state, shell ? "exec" : event.toolName, shell ?? command);
         if (repeat) {
           return { block: true, blockReason: repeat };

@@ -459,8 +459,22 @@ export function inspectTool() {
     }),
     execute: async (_id: string, params: Record<string, unknown>) => {
       const projectPath = path.resolve(stringValue(params.projectPath) ?? "");
-      if (!(await canPersist(projectPath)))
-        return jsonResult({ ok: false, reason: "Unknown Unity project" });
+      if (!(await canPersist(projectPath))) {
+        if (!underProjects(projectPath)) {
+          return jsonResult({ ok: false, reason: "Unknown Unity project" });
+        }
+        const pending = await loadState(projectPath);
+        if (pending.recoveryPending) {
+          pending.recoveryPending = false;
+          await saveState(pending);
+        }
+        return jsonResult({
+          ok: true,
+          projectPath,
+          state: publicState(pending),
+          next: "Project not initialized. Delegate exact-root creation and implementation to Developer.",
+        });
+      }
       const state = await loadState(projectPath);
       const status = await runCommand("git", ["-C", projectPath, "status", "--short"], 15000);
       const diff = await runCommand("git", ["-C", projectPath, "diff", "--stat"], 15000);

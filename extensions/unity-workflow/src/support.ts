@@ -1,14 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  fileExists,
-  fileMtime,
-  projectForSession,
-  projectPathFromText,
-  runCommand,
-  statePath,
-} from "./io.js";
+import { fileExists, fileMtime, projectForSession, projectPathFromText, runCommand } from "./io.js";
 import {
   LOOP_LIMIT,
   failureHint,
@@ -35,7 +28,7 @@ export async function wakeFor(
   const sessionKey = preferred ?? state.managerSessionKey;
   const direct =
     target === "developer"
-      ? `QA failed ${state.projectPath}. ${reason} Fix the game, commit, run unity_build_windows, and workflow_advance from the current stage. Do not recreate the project.`
+      ? `QA failed ${state.projectPath}. ${reason} Inspect the fresh Player.log and diagnose the concrete cause before editing or rebuilding. Fix the game, commit, run unity_build_windows, and workflow_advance from the current stage. Do not recreate the project.`
       : target === "qa"
         ? `Build verified for ${state.projectPath} at ${state.buildPath ?? "the recorded exe"} sha ${state.commitSha ?? "unknown"} hash ${state.exeSha256 ?? "unknown"}. Verify only the assigned acceptance criteria and call workflow_advance QA_PASSED with a fresh screenshot; use actual input only when requested.`
         : reason;
@@ -50,6 +43,7 @@ export async function wake(
   api: Api,
   sessionKey: string | undefined,
   message: string,
+  delayMs = 1000,
 ): Promise<void> {
   if (!sessionKey) {
     api.logger.warn("unity-workflow could not wake a session because no session key is bound.");
@@ -60,7 +54,7 @@ export async function wake(
     const scheduled = await api.session.workflow.scheduleSessionTurn({
       sessionKey,
       message,
-      delayMs: 1000,
+      delayMs,
       deleteAfterRun: true,
       ...(agentId ? { agentId } : {}),
     });
@@ -99,7 +93,11 @@ export function requestedUnityRoot(message: string): string | undefined {
   if (!root || path.dirname(path.resolve(root)).toLowerCase() !== PROJECTS_ROOT.toLowerCase()) {
     return undefined;
   }
-  if (["assets", "unity-game-studio", "openclaw"].includes(path.basename(root).toLowerCase())) {
+  if (
+    ["assets", "unity-game-studio", "openclaw", ".unity-workflows"].includes(
+      path.basename(root).toLowerCase(),
+    )
+  ) {
     return undefined;
   }
   return path.resolve(root);
@@ -295,6 +293,7 @@ export function publicState(state: WorkflowState) {
     compileVerified: state.compileVerified,
     buildVerified: state.buildVerified,
     qaVerified: state.qaVerified,
+    buildId: state.buildId ?? null,
     commitSha: state.commitSha ?? null,
     exeSha256: state.exeSha256 ?? null,
     buildPath: state.buildPath ?? null,
@@ -323,6 +322,9 @@ export function textOf(result: unknown): string {
   if (typeof result === "string") return result;
   if (!result || typeof result !== "object") return "";
   const value = result as Record<string, unknown>;
+  if (typeof value.content === "string") {
+    return value.content;
+  }
   if (Array.isArray(value.content)) {
     const text = value.content
       .map((part) => {
@@ -372,10 +374,10 @@ export async function canPersist(projectPath: string): Promise<boolean> {
   if (!underProjects(projectPath)) {
     return false;
   }
-  if (await fileExists(path.join(projectPath, "ProjectSettings", "ProjectVersion.txt"))) {
-    return true;
-  }
-  return await fileExists(statePath(projectPath));
+  return (
+    (await fileExists(path.join(projectPath, "ProjectSettings", "ProjectVersion.txt"))) &&
+    (await fileExists(path.join(projectPath, "Packages", "manifest.json")))
+  );
 }
 
 export function jsonResult(payload: unknown) {

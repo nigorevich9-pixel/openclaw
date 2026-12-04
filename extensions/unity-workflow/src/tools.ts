@@ -1,7 +1,8 @@
-import { mkdir, readFile, readdir, rmdir, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
+import { approvedBuildReceipt } from "./finalization.js";
 import {
   collectFacts,
   dataDirForExe,
@@ -14,6 +15,8 @@ import {
   loadState,
   runCommand,
   saveState,
+  workflowDir,
+  readEditorVersion,
 } from "./io.js";
 import { advance, clearAfterCompile } from "./logic.js";
 import {
@@ -60,7 +63,17 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         scoreBefore: Type.Optional(Type.Number()),
         scoreAfter: Type.Optional(Type.Number()),
         passed: Type.Optional(Type.Boolean()),
-        defect: Type.Optional(Type.String()),
+        playerLog: Type.Optional(
+          Type.String({
+            description:
+              "Required on QA FAIL: fresh Player.log error excerpt, or explicit reason the log is unavailable.",
+          }),
+        ),
+        defect: Type.Optional(
+          Type.String({
+            description: "On FAIL describe the actual visual or functional defect.",
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -72,6 +85,21 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
       const stage = stringValue(params.stage);
       if (!stage) {
         return jsonResult({ ok: false, reason: "stage is required" });
+      }
+      if (!(await canPersist(projectPath))) {
+        return jsonResult({
+          ok: false,
+          reason:
+            "Initialize a valid Unity project first. Example unity_create_project {name: my-game, outputDir: D:/Projects}.",
+        });
+      }
+      const playerLog = stringValue(params.playerLog);
+      if (stage === "QA_PASSED" && params.passed === false && !playerLog) {
+        return jsonResult({
+          ok: false,
+          reason:
+            'QA FAIL requires fresh Player.log evidence or explicit reason unavailable. Example: workflow_advance {"projectPath":"D:/Projects/my-game","stage":"QA_PASSED","passed":false,"defect":"Blue screen","playerLog":"NullReferenceException ..."}.',
+        });
       }
       const state = await loadState(projectPath);
       const compileResult =
@@ -119,7 +147,10 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           scoreBefore: numberValue(params.scoreBefore),
           scoreAfter: numberValue(params.scoreAfter),
           passed: typeof params.passed === "boolean" ? params.passed : undefined,
-          defect: stringValue(params.defect),
+          defect:
+            stringValue(params.defect) && playerLog
+              ? `${stringValue(params.defect)}\nPlayer.log: ${playerLog.slice(0, 3000)}`
+              : stringValue(params.defect),
         },
         facts,
       );
@@ -132,6 +163,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         stage: result.state.stage,
         reason: result.reason,
         state: publicState(result.state),
+        finalReceipt: approvedBuildReceipt(result.state),
       });
     },
   };
@@ -142,7 +174,7 @@ export function createProjectTool(editorVersion: string) {
     name: "unity_create_project",
     label: "Create Unity project",
     description:
-      "Create a local Unity project. outputDir is the parent directory, normally D:\\Projects, never an existing Unity project. The command uses --no-cloud and does not delete an existing folder. If the project already exists, do not call this tool again.",
+      "Create a local Unity project. outputDir is the parent directory, normally D:\\Projects, never an existing Unity project. The command uses --no-cloud and does not delete an existing folder. A valid existing project is returned unchanged. Never pre-create the product folder; write criteria in the external workflow documentation directory.",
     parameters: Type.Object(
       {
         name: Type.String(),
@@ -174,6 +206,18 @@ export function createProjectTool(editorVersion: string) {
       }
       if (await fileExists(projectPath)) {
         // Unity CLI creates the directory itself; a user-created empty target is safe to reuse.
+        const existingVersion = await readEditorVersion(projectPath);
+        if (
+          existingVersion &&
+          (await fileExists(path.join(projectPath, "Packages", "manifest.json")))
+        ) {
+          return jsonResult({
+            ok: true,
+            projectPath,
+            editorVersion: existingVersion,
+            existing: true,
+          });
+        }
         const entries = await readdir(projectPath).catch(() => undefined);
         if (!entries || entries.length) {
           return jsonResult({ ok: false, reason: `Project already exists: ${projectPath}` });
@@ -372,16 +416,16 @@ export function buildWindowsTool() {
       );
       if (state.buildVerified) {
         state.stage = "BUILD_VERIFIED";
+        state.qaFailed = false;
         state.commitSha = head;
         state.exeSha256 = exeHash;
         state.recoveryPending = false;
       }
       await saveState(state);
-      const checkpoint = path.join(projectPath, ".openclaw", "TASK_PROGRESS.md");
-      const previous = await readFile(checkpoint, "utf8").catch(() => "");
-      await writeFile(
+      const checkpoint = path.join(workflowDir(projectPath), "BUILD_HISTORY.md");
+      await appendFile(
         checkpoint,
-        `${previous}\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
+        `\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
         "utf8",
       );
       return jsonResult({
@@ -420,7 +464,7 @@ export function inspectTool() {
       const state = await loadState(projectPath);
       const status = await runCommand("git", ["-C", projectPath, "status", "--short"], 15000);
       const diff = await runCommand("git", ["-C", projectPath, "diff", "--stat"], 15000);
-      const progressPath = path.join(projectPath, ".openclaw", "TASK_PROGRESS.md");
+      const progressPath = path.join(workflowDir(projectPath), "TASK_PROGRESS.md");
       const progress = await readFile(progressPath, "utf8").catch(() => "");
       const buildExists = Boolean(state.buildPath && (await fileExists(state.buildPath)));
       const note =
@@ -439,9 +483,9 @@ export function inspectTool() {
           state.blockedReason = undefined;
         }
         await mkdir(path.dirname(progressPath), { recursive: true });
-        await writeFile(
-          progressPath,
-          `${progress}\n\n## Recovery ${new Date().toISOString()}\n${note}\n`,
+        await appendFile(
+          path.join(workflowDir(projectPath), "RECOVERY_HISTORY.md"),
+          `\n## Recovery ${new Date().toISOString()}\n${note}\n`,
           "utf8",
         );
         await saveState(state);
@@ -454,6 +498,7 @@ export function inspectTool() {
         gitStatus: status.stdout || status.stderr,
         diff: diff.stdout,
         state: publicState(state),
+        finalReceipt: approvedBuildReceipt(state),
         buildExists: Boolean(state.buildPath && (await fileExists(state.buildPath))),
         dataExists: Boolean(state.buildPath && (await fileExists(dataDirForExe(state.buildPath)))),
         progress: progress.slice(-5000),

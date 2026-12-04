@@ -334,12 +334,13 @@ export function failureHint(code: string): string {
     CS0117:
       "Do not guess enum members. NewSceneSetup.EmptyScene and NewSceneMode.Single are different enums.",
     CS0029:
-      "Do not mix UnityEngine.UI.Text with TMPro.TextMeshProUGUI. Match the declared field and component type.",
+      "Match the declared field and component type, e.g. TMPro.TextMeshProUGUI label = obj.GetComponent<TMPro.TextMeshProUGUI>();",
     CS0246:
       "Check namespace and assembly; Scene requires using UnityEngine.SceneManagement; editor-only code belongs in Assets/Editor.",
     CS8805:
       'Top-level eval snippets belong outside Assets. Use unity_execute_script with code: "SetupRunner.Run();"; never save raw statements in Assets/Scripts.',
-    CS8803: "Keep top-level eval snippets outside Assets; ordinary scripts need classes/methods.",
+    CS8803:
+      "Keep top-level eval snippets outside Assets; ordinary scripts need classes/methods, e.g. public class SetupRunner { public static void Run() {} }.",
     CS0103:
       "Check the actual identifier and namespace. For eval pass C# statements, not a Windows path: SetupRunner.Run();",
     EDITOR_NOT_READY:
@@ -349,13 +350,23 @@ export function failureHint(code: string): string {
     SCRIPT_TIMEOUT:
       "Inspect editor state and fresh logs; the previous eval may still be running. Do not queue more evals or merely increase timeout.",
     COMPILE_STATUS_UNAVAILABLE:
-      "Run unity pipeline editors and unity command --project-path <root> script recompile_status; inspect stderr and fresh Editor.log before building.",
+      'Run unity pipeline editors and unity command --project-path "D:/Projects/my-game" script recompile_status; inspect stderr and fresh Editor.log before building.',
     INVALID_COMMAND_ARGS:
-      "Call tool_describe for the exact tool ID. dispatch_action requires {id,args}; unity_execute_script args require projectPath and code, sessions_spawn requires agentId and task.",
+      'Call tool_describe for the exact tool ID. Examples: dispatch_action {"id":"unity_execute_script","args":{"projectPath":"D:/Projects/my-game","code":"SetupRunner.Run();"}}; sessions_spawn {"agentId":"developer","mode":"run","task":"Implement missing criteria"}. Replace example path with assigned root.',
     COMPUTER_DRIVER_UNAVAILABLE:
-      "Use computer with action:list_windows, target:node, node:Local-Unity-QA-User. Check node connected; never claim visual verification without evidence.",
+      'Use computer {"action":"list_windows","target":"node","node":"Local-Unity-QA-User"}. Check node connected; never claim visual verification without evidence.',
     PROJECT_ALREADY_EXISTS:
-      "Check ProjectSettings/ProjectVersion.txt. If only PNG assets exist, stage them safely outside the folder before creation, then copy into Assets; never delete or overwrite files.",
+      'Check ProjectSettings/ProjectVersion.txt and Packages/manifest.json. A valid existing project is reusable. For a non-project folder preserve its contents outside the target before creation; never overwrite unknown files. Example dispatch_action {"id":"unity_create_project","args":{"name":"my-game","outputDir":"D:/Projects"}}. Keep criteria in D:/Projects/.unity-workflows/my-game.',
+    COMPUTER_STALE_OBSERVATION:
+      'Refresh computer {"action":"list_windows","target":"node","node":"Local-Unity-QA-User"}; use current windowRef/observationId, never reuse stale IDs.',
+    STATUS_BLOCKED_BY_DIALOG_SAFE_MODE:
+      "Run unity pipeline editors; inspect Editor.log and fix compiler errors before attempting to exit Safe Mode.",
+    SAVE_SCENE_DIALOG:
+      'Inspect the assigned editor via computer {"action":"list_windows","target":"node","node":"Local-Unity-QA-User"}; save only the intended scene, never discard unknown work.',
+    BUILD_FAILED:
+      'Inspect unity command --project-path "D:/Projects/my-game" build status and fresh Editor.log; fix cause, commit and use unity_build_windows {"projectPath":"D:/Projects/my-game"}.',
+    BUILD_UNKNOWN:
+      'Run unity command --project-path "D:/Projects/my-game" build status; do not claim success or rebuild until current result is known.',
   };
   return (
     hints[code] ??
@@ -389,7 +400,7 @@ export function spawnBlockReason(
   developerAlreadySpawned = false,
 ): string | null {
   if (agentId !== "developer" && agentId !== "qa") {
-    return "sessions_spawn requires agentId set to developer or qa.";
+    return 'sessions_spawn requires agentId set to developer or qa. Example {"agentId":"developer","mode":"run","task":"Implement missing acceptance criteria"}.';
   }
   if (agentId === "developer" && developerAlreadySpawned) {
     return "A developer is already bound to this project. Continue that session instead of spawning another.";
@@ -570,6 +581,7 @@ export function stateSummary(state: WorkflowState | undefined): string {
     `compileVerified: ${state.compileVerified}`,
     `buildVerified: ${state.buildVerified}`,
     `qaVerified: ${state.qaVerified}`,
+    `buildId: ${state.buildId ?? "none"}`,
     `commitSha: ${state.commitSha ?? "none"}`,
     `exeSha256: ${state.exeSha256 ?? "none"}`,
     `buildPath: ${state.buildPath ?? "none"}`,
@@ -584,6 +596,6 @@ export function stateSummary(state: WorkflowState | undefined): string {
       ? "RECOVERY: call workflow_inspect. If no build exists, reassign only missing work to Developer; if a build exists, inspect or send to QA. Manager must not implement source changes."
       : "",
     "Stages are optional diagnostic evidence, not a mandatory sequence. Verify only requested acceptance criteria.",
-    "A missing exe means the build did not succeed.",
+    "A missing exe means the build did not succeed. Never return NO_REPLY while the assigned task is unfinished and no child is active. Final report must copy the exact state buildPath, buildId, commitSha and exeSha256 after QA_PASSED.",
   ].join("\n");
 }

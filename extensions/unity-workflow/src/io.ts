@@ -59,13 +59,23 @@ export async function runCommand(
   });
 }
 
+export function workflowDir(projectPath: string): string {
+  return path.join(path.dirname(projectPath), ".unity-workflows", path.basename(projectPath));
+}
+
 export function statePath(projectPath: string): string {
-  return path.join(projectPath, ".openclaw", "unity-workflow.json");
+  return path.join(workflowDir(projectPath), "unity-workflow.json");
 }
 
 export async function loadState(projectPath: string): Promise<WorkflowState> {
   try {
-    const raw = await readFile(statePath(projectPath), "utf8");
+    const raw = await readFile(statePath(projectPath), "utf8").catch(async (error: unknown) => {
+      // Existing products retain their last accepted state until next normal write; never modify old receipts.
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+        return await readFile(path.join(projectPath, ".openclaw", "unity-workflow.json"), "utf8");
+      }
+      throw error;
+    });
     const parsed = JSON.parse(raw) as WorkflowState;
     if (parsed?.version !== 1 || parsed.projectPath !== projectPath) {
       return emptyState(projectPath);

@@ -1,8 +1,9 @@
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { readUnityDesktop, stopUnityProcesses } from "./src/desktop-win.js";
 import { decideUnityDesktop, unityWaitExhaustedNote } from "./src/desktop.js";
+import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
 import {
   bindSession,
   fileMtime,
@@ -11,6 +12,7 @@ import {
   rememberSessionProject,
   roleForAgent,
   saveState,
+  workflowDir,
 } from "./src/io.js";
 import {
   clearFixedBlocks,
@@ -67,7 +69,7 @@ export default definePluginEntry({
       if (!projectPath || !["developer", "qa"].includes(event.agentId)) return;
       await bindSession(event.childSessionKey, projectPath, event.agentId as "developer" | "qa");
       await appendFile(
-        path.join(projectPath, ".openclaw", "AGENT_RUNS.md"),
+        path.join(workflowDir(projectPath), "AGENT_RUNS.md"),
         `\n- ${new Date().toISOString()} START ${event.agentId} ${event.childSessionKey} run=${event.runId}\n`,
         "utf8",
       ).catch((error) =>
@@ -86,7 +88,7 @@ export default definePluginEntry({
       if (!projectPath) return;
       const state = await loadState(projectPath);
       await appendFile(
-        path.join(projectPath, ".openclaw", "AGENT_RUNS.md"),
+        path.join(workflowDir(projectPath), "AGENT_RUNS.md"),
         `\n- ${new Date(event.endedAt ?? Date.now()).toISOString()} END ${event.targetSessionKey} run=${event.runId ?? "unknown"} outcome=${event.outcome ?? event.reason}\n`,
         "utf8",
       ).catch((error) =>
@@ -110,6 +112,58 @@ export default definePluginEntry({
       }
     });
 
+    api.on("before_agent_finalize", async (event, ctx) => {
+      if (ctx.agentId !== "main") {
+        return;
+      }
+      const project = await projectForSession(event.sessionKey ?? ctx.sessionKey);
+      if (!project || !(await canPersist(project))) {
+        return;
+      }
+      const state = await loadState(project);
+      if (state.managerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
+        return;
+      }
+      return finalizationDecision(
+        state,
+        event.lastAssistantMessage ?? "",
+        event.supportsFinalPresentation === true,
+      );
+    });
+
+    // Core can skip finalize hooks for NO_REPLY; recover once per unchanged workflow state.
+    const silentWake = new Map<string, string>();
+    api.on("agent_end", async (event, ctx) => {
+      if (ctx.agentId !== "main" || !ctx.sessionKey) {
+        return;
+      }
+      const project = await projectForSession(ctx.sessionKey);
+      if (!project || !(await canPersist(project))) {
+        return;
+      }
+      const state = await loadState(project);
+      if (state.managerSessionKey !== ctx.sessionKey) {
+        return;
+      }
+      const last = event.messages.findLast(
+        (message) =>
+          message &&
+          typeof message === "object" &&
+          "role" in message &&
+          message.role === "assistant",
+      );
+      const instruction = recoveryInstruction(state, textOf(last).trim(), event.success);
+      if (!instruction) {
+        return;
+      }
+      const signature = `${state.stage}:${state.buildId}:${state.lastChildOutcome}:${state.lastError}:${state.developerLastActivity}`;
+      if (silentWake.get(project) === signature) {
+        return;
+      }
+      silentWake.set(project, signature);
+      await wake(api, ctx.sessionKey, instruction, 30_000);
+    });
+
     const boundSessions = new Set<string>();
     api.on("before_prompt_build", async (event, ctx) => {
       let projectPath = await projectForSession(ctx.sessionKey);
@@ -117,6 +171,7 @@ export default definePluginEntry({
         projectPath = requestedUnityRoot(event.currentUserMessage ?? "");
         if (projectPath) {
           await rememberSessionProject(ctx.sessionKey, projectPath);
+          await mkdir(workflowDir(projectPath), { recursive: true });
         }
       }
       if (projectPath && ctx.sessionKey) boundSessions.add(ctx.sessionKey);
@@ -125,12 +180,19 @@ export default definePluginEntry({
         `${event.prompt ?? ""}\n${event.currentUserMessage ?? ""}`,
       );
       const progress = projectPath
-        ? await readFile(path.join(projectPath, ".openclaw", "TASK_PROGRESS.md"), "utf8").catch(
+        ? await readFile(path.join(workflowDir(projectPath), "TASK_PROGRESS.md"), "utf8").catch(
             () => "",
           )
         : "";
       return {
-        prependContext: [stateSummary(state), note, progress.slice(0, 5000)]
+        prependContext: [
+          projectPath
+            ? `Workflow documentation: ${workflowDir(projectPath)}. Write acceptance criteria there, never create the product directory before unity_create_project. TASK_PROGRESS.md is current notes only; machine state overrides all history.`
+            : "",
+          stateSummary(state),
+          note,
+          progress.slice(-5000),
+        ]
           .filter(Boolean)
           .join("\n\n"),
       };
@@ -225,8 +287,7 @@ export default definePluginEntry({
           ) {
             return {
               block: true,
-              blockReason:
-                "Initialize the requested product with unity_create_project (or inspect an existing Unity project) before spawning. Never choose an alternate root.",
+              blockReason: `Initialize the requested product before spawning. Example dispatch_action ${JSON.stringify({ id: "unity_create_project", args: { name: path.basename(located ?? "my-game"), outputDir: path.dirname(located ?? "D:/Projects/my-game") } })}. Never choose an alternate root.`,
             };
           }
           const stateForSpawn = projectPath ? await loadState(projectPath) : undefined;
@@ -275,6 +336,12 @@ export default definePluginEntry({
               blockReason: `${reason} Session: ${stateForSpawn?.developerSessionKey ?? "none"}; last activity: ${stateForSpawn?.developerLastActivity ?? "unknown"}. Inspect subagents list; continue or stop that specific session.`,
             };
           }
+          if (spawn.agentId === "qa" && stateForSpawn?.qaSessionKey) {
+            return {
+              block: true,
+              blockReason: "QA already active; wait for its completion. Use subagents list.",
+            };
+          }
           if (spawn.agentId === "qa" && stateForSpawn?.developerSessionKey) {
             return {
               block: true,
@@ -289,16 +356,16 @@ export default definePluginEntry({
             };
           }
           if (projectPath && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
-            const context = `Assigned product root: ${projectPath}. Studio is instructions only. Read ACCEPTANCE_CRITERIA.md and .openclaw/TASK_PROGRESS.md; inspect existing work first.`;
+            const docs = workflowDir(projectPath);
+            const context = `Assigned product root: ${projectPath}. Studio is instructions only. Read ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} and ${path.join(docs, "TASK_PROGRESS.md")}; inspect existing work first. ${spawn.agentId === "qa" ? `Test exact recorded build ${stateForSpawn?.buildPath ?? "none"}; on FAIL call workflow_advance with defect and playerLog (fresh error excerpt or explicit reason unavailable).` : stateForSpawn?.qaFailed ? "Read the fresh QA Player.log and diagnose the concrete cause before rebuilding." : ""}`;
             const criteria = await readFile(
-              path.join(projectPath, "ACCEPTANCE_CRITERIA.md"),
+              path.join(docs, "ACCEPTANCE_CRITERIA.md"),
               "utf8",
             ).catch(() => "");
             if (!criteria.trim()) {
               return {
                 block: true,
-                blockReason:
-                  "Write ACCEPTANCE_CRITERIA.md in the assigned product root before spawning Developer or QA.",
+                blockReason: `Write ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} before spawning. Then sessions_spawn ${JSON.stringify({ agentId: spawn.agentId, mode: "run", task: "Implement or verify the assigned acceptance criteria" })}.`,
               };
             }
             const task = prepareSpawnTask(spawn.task, context);

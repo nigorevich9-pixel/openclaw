@@ -9,7 +9,13 @@ import {
   runCommand,
   statePath,
 } from "./io.js";
-import { normalizeAssetPath, type WorkflowState } from "./logic.js";
+import {
+  LOOP_LIMIT,
+  failureHint,
+  observeFailure,
+  normalizeAssetPath,
+  type WorkflowState,
+} from "./logic.js";
 
 const PROJECTS_ROOT = path.resolve("D:\\Projects");
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
@@ -273,6 +279,23 @@ export function publicState(state: WorkflowState) {
   };
 }
 
+/** dispatch_action wraps a separately instrumented tool call; do not count it twice. */
+export function isDeferredToolResult(value: unknown): boolean {
+  if (typeof value === "string") {
+    try {
+      return isDeferredToolResult(JSON.parse(value));
+    } catch {
+      return false;
+    }
+  }
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (record.tool && typeof record.tool === "object" && "result" in record) return true;
+  if (Array.isArray(record.content))
+    return record.content.some((part) => isDeferredToolResult(part?.text));
+  return false;
+}
+
 export function textOf(result: unknown): string {
   if (typeof result === "string") return result;
   if (!result || typeof result !== "object") return "";
@@ -333,6 +356,16 @@ export async function canPersist(projectPath: string): Promise<boolean> {
 }
 
 export function jsonResult(payload: unknown) {
+  if (payload && typeof payload === "object" && "ok" in payload && payload.ok === false) {
+    const failure = observeFailure("tool", textOf(payload));
+    if (failure)
+      payload = {
+        ...payload,
+        errorCode: failure.code,
+        hint: failureHint(failure.code),
+        maxAttempts: LOOP_LIMIT,
+      };
+  }
   return {
     content: [{ type: "text" as const, text: JSON.stringify(payload) }],
     details: payload,

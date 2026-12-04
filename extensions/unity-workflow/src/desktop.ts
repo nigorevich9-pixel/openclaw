@@ -217,7 +217,7 @@ export async function decideUnityDesktop(input: {
     return { blockReason: launchAndWaitBlockReason() };
   }
   const projectPath = projectPathFromUnityCommand(input.command);
-  if (kind === "wait" || (kind === "launch-and-wait" && onDesktop)) {
+  if (kind === "wait") {
     const reason = unityWaitBlockReason(snapshot, projectPath);
     if (reason) return { blockReason: reason };
     // Replace unbounded waits with a bounded snapshot. Do not kill the Editor.

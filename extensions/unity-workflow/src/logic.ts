@@ -102,10 +102,19 @@ export type AdvanceFacts = {
 };
 
 const ERROR_RULES: Array<{ code: string; re: RegExp }> = [
-  { code: "CS0246", re: /CS0246/ },
-  { code: "CS0117", re: /CS0117/ },
-  { code: "CS0103", re: /CS0103/ },
-  { code: "CS8803", re: /CS8803/ },
+  { code: "EDITOR_NOT_READY", re: /EDITOR_NOT_READY|компилирует или перезагружает скрипты/i },
+  { code: "PIPELINE_UNAVAILABLE", re: /Не найден экземпляр Pipeline|Pipeline instance not found/i },
+  {
+    code: "SCRIPT_TIMEOUT",
+    re: /script eval.*did not complete within|script eval.*timed out|Timed out after \d+ms/i,
+  },
+  { code: "COMPILE_STATUS_UNAVAILABLE", re: /recompile status unavailable/i },
+  {
+    code: "INVALID_COMMAND_ARGS",
+    re: /Invalid arguments for tool|unknown parameter|неизвестный параметр/i,
+  },
+  { code: "COMPUTER_DRIVER_UNAVAILABLE", re: /COMPUTER_DRIVER_UNAVAILABLE/i },
+  { code: "PROJECT_ALREADY_EXISTS", re: /Project already exists/i },
   { code: "COMPUTER_STALE_OBSERVATION", re: /COMPUTER_STALE_OBSERVATION/ },
   { code: "INVALID_COMMAND_ARGS", re: /INVALID_COMMAND_ARGS/ },
   { code: "STATUS_BLOCKED_BY_DIALOG_SAFE_MODE", re: /Enter Safe Mode|SAFE_MODE/ },
@@ -140,17 +149,25 @@ export function observeFailure(
   command?: string,
 ): ObservedFailure | null {
   // Controller denials and echoed historical error codes are not new compiler failures.
-  if (/Blocked .+ after \d+ identical failures|Repeated .+ is blocked/i.test(text)) return null;
-  if (!/error|failed|exception|invalid|safe mode|save scene|unknown|notarget/i.test(text))
+  if (
+    /Blocked .+ after \d+ identical failures|Repeated .+ is blocked|Manager recovery:/i.test(text)
+  )
     return null;
+  if (
+    !/error|failed|exception|invalid|safe mode|save scene|unknown|notarget|unavailable|already exists|did not complete|timed out|не найден|компилирует|неизвестный/i.test(
+      text,
+    )
+  )
+    return null;
+  const compilerCode = text.match(/\berror\s+(CS\d{4})\b/i)?.[1]?.toUpperCase();
   const rule = ERROR_RULES.find((item) => item.re.test(text));
-  if (!rule) {
+  if (!rule && !compilerCode) {
     return null;
   }
-  const fileMatch = text.match(/Assets[\\/][A-Za-z0-9_./\\-]+\.cs/);
+  const fileMatch = compilerCode ? text.match(/Assets[\\/][A-Za-z0-9_./\\-]+\.cs/) : undefined;
   return {
     toolName,
-    code: rule.code,
+    code: compilerCode ?? rule!.code,
     file: fileMatch?.[0] ? normalizeAssetPath(fileMatch[0]) : undefined,
     command,
   };
@@ -171,7 +188,7 @@ export function immediateBlockReason(command: string): string | null {
 }
 
 export function fingerprintOf(failure: ObservedFailure): string {
-  return `${/^CS\d+/.test(failure.code) ? "compile" : failure.toolName}|${failure.code}|${failure.file ?? ""}`;
+  return `${/^CS\d+/.test(failure.code) ? "compile" : operationOf(failure.toolName, failure.command ?? "")}|${failure.code}|${failure.file ?? ""}`;
 }
 
 export function noteFailure(
@@ -261,30 +278,91 @@ export function clearFixedBlocks(
   };
 }
 
+export function operationOf(toolName: string, command = ""): string {
+  const direct = (name: string) =>
+    (
+      {
+        unity_execute_script: "script_eval",
+        unity_build_windows: "build",
+        unity_create_project: "create",
+      } as Record<string, string>
+    )[name];
+  if (direct(toolName)) return direct(toolName)!;
+  if (toolName === "dispatch_action") {
+    try {
+      const params = JSON.parse(command.slice(command.indexOf("{"))) as { id?: string };
+      return direct(params.id?.split(":").pop() ?? "") ?? toolName;
+    } catch {
+      return toolName;
+    }
+  }
+  if (toolName !== "exec") return toolName;
+  if (!/\bunity(?:\.exe)?\b/i.test(command)) return toolName;
+  if (/script\s+eval/i.test(command)) return "script_eval";
+  if (/build\s+run/i.test(command)) return "build";
+  if (/script\s+recompile_status/i.test(command)) return "compile_status";
+  if (/script\s+recompile/i.test(command)) return "recompile";
+  if (/projects\s+create/i.test(command)) return "create";
+  return toolName;
+}
+
 export function repeatBlockReason(
   state: WorkflowState,
   toolName: string,
   command = "",
 ): string | null {
-  // Never block diagnostic probes, source edits or fresh compilation. Only prevent
-  // repeating a failed build strategy until a clean compile has been observed.
-  const sameCompile = state.failures.find(
-    (r) =>
-      state.blockedFingerprints.includes(r.fingerprint) &&
-      /^CS\d+/.test(r.code) &&
-      r.file &&
-      r.fileMtimeMs !== undefined,
-  );
-  if (sameCompile && /script\s+recompile(?:\s|$)/i.test(command)) {
-    return `Repeated ${sameCompile.code} is blocked for unchanged ${sameCompile.file}. Inspect source and logs; recompile_status remains available.`;
-  }
-  if (!/build\s+run/i.test(command) && toolName !== "unity_build_windows") return null;
-  const blocked = state.failures.find(
-    (r) => state.blockedFingerprints.includes(r.fingerprint) && /^BUILD_/.test(r.code),
-  );
+  const op = operationOf(toolName, command);
+  // Status, logs and edits remain available for recovery.
+  if (!["script_eval", "build", "recompile", "create"].includes(op)) return null;
+  const blocked = state.failures.find((r) => {
+    if (!state.blockedFingerprints.includes(r.fingerprint)) return false;
+    if (/^CS\d+/.test(r.code))
+      return r.file
+        ? ["build", "recompile", "script_eval"].includes(op)
+        : op === "script_eval" && r.command === command;
+    return r.fingerprint.startsWith(`${op}|`) || (op === "build" && /^BUILD_/.test(r.code));
+  });
   return blocked
-    ? `Repeated ${blocked.code} is blocked. Inspect logs and recompile before building again.`
+    ? `Repeated ${blocked.code} is blocked after ${LOOP_LIMIT} failures. ${failureHint(blocked.code)} Inspect/fix the cause; Manager must record recovery before retrying.`
     : null;
+}
+
+export function failureHint(code: string): string {
+  const hints: Record<string, string> = {
+    CS1503:
+      "Check the exact method signature. For scenes: EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);",
+    CS0117:
+      "Do not guess enum members. NewSceneSetup.EmptyScene and NewSceneMode.Single are different enums.",
+    CS0029:
+      "Do not mix UnityEngine.UI.Text with TMPro.TextMeshProUGUI. Match the declared field and component type.",
+    CS0246:
+      "Check namespace and assembly; Scene requires using UnityEngine.SceneManagement; editor-only code belongs in Assets/Editor.",
+    CS8805:
+      'Top-level eval snippets belong outside Assets. Use unity_execute_script with code: "SetupRunner.Run();"; never save raw statements in Assets/Scripts.',
+    CS8803: "Keep top-level eval snippets outside Assets; ordinary scripts need classes/methods.",
+    CS0103:
+      "Check the actual identifier and namespace. For eval pass C# statements, not a Windows path: SetupRunner.Run();",
+    EDITOR_NOT_READY:
+      "Run unity pipeline editors; inspect fresh project Logs/Editor.log for error CS codes. Fix source before retrying; do not repeatedly sleep.",
+    PIPELINE_UNAVAILABLE:
+      "Run unity pipeline editors; open the assigned project in the interactive editor and check Packages/manifest.json for com.unity.pipeline. Verify editor readiness.",
+    SCRIPT_TIMEOUT:
+      "Inspect editor state and fresh logs; the previous eval may still be running. Do not queue more evals or merely increase timeout.",
+    COMPILE_STATUS_UNAVAILABLE:
+      "Run unity pipeline editors and unity command --project-path <root> script recompile_status; inspect stderr and fresh Editor.log before building.",
+    INVALID_COMMAND_ARGS:
+      "Call tool_describe for the exact tool ID. dispatch_action requires {id,args}; unity_execute_script args require projectPath and code, sessions_spawn requires agentId and task.",
+    COMPUTER_DRIVER_UNAVAILABLE:
+      "Use computer with action:list_windows, target:node, node:Local-Unity-QA-User. Check node connected; never claim visual verification without evidence.",
+    PROJECT_ALREADY_EXISTS:
+      "Check ProjectSettings/ProjectVersion.txt. If only PNG assets exist, stage them safely outside the folder before creation, then copy into Assets; never delete or overwrite files.",
+  };
+  return (
+    hints[code] ??
+    (/^CS\d+/.test(code)
+      ? "Read the fresh compiler diagnostic and referenced file; correct the actual source before recompiling."
+      : "Inspect the actual error and fresh logs before retrying.")
+  );
 }
 
 export function clearAfterCompile(state: WorkflowState): WorkflowState {
@@ -493,13 +571,14 @@ export function stateSummary(state: WorkflowState | undefined): string {
     `exeSha256: ${state.exeSha256 ?? "none"}`,
     `buildPath: ${state.buildPath ?? "none"}`,
     `lastError: ${state.lastError ?? "none"}`,
+    state.lastError ? `Recovery hint: ${failureHint(state.lastError)}` : "",
     `failedFile: ${state.failedFile ?? "none"}`,
     `consecutiveFailures: ${state.consecutiveFailures}`,
     state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
     `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
     `last child outcome: ${state.lastChildOutcome ?? "none"}`,
     state.recoveryPending
-      ? "RECOVERY: inspect existing scene, git diff, build and run it before assigning more implementation. Use workflow_inspect."
+      ? "RECOVERY: call workflow_inspect. If no build exists, reassign only missing work to Developer; if a build exists, inspect or send to QA. Manager must not implement source changes."
       : "",
     "Stages are optional diagnostic evidence, not a mandatory sequence. Verify only requested acceptance criteria.",
     "A missing exe means the build did not succeed.",

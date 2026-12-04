@@ -87,7 +87,12 @@ export async function readUnityDesktop(): Promise<DesktopSnapshot> {
     throw new Error("desktop probe returned no JSON");
   }
   const parsed = JSON.parse(result.stdout.slice(start, end + 1)) as ProbeJson;
-  if (!Number.isInteger(parsed.consoleSessionId) || !Number.isInteger(parsed.gatewaySessionId)) {
+  if (
+    typeof parsed.consoleSessionId !== "number" ||
+    typeof parsed.gatewaySessionId !== "number" ||
+    !Number.isInteger(parsed.consoleSessionId) ||
+    !Number.isInteger(parsed.gatewaySessionId)
+  ) {
     throw new Error("desktop probe omitted session ids");
   }
   return {

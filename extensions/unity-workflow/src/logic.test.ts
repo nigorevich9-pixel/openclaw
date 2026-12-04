@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   advance,
+  failureHint,
+  operationOf,
   emptyState,
   clearAfterCompile,
   clearFixedBlocks,
@@ -187,4 +189,39 @@ test("clean compile clears stale nameless blocks", () => {
   assert.equal(state.stage, "BLOCKED");
   assert.equal(clearAfterCompile(state).stage, "COMPILED");
   assert.deepEqual(clearAfterCompile(state).failures, []);
+});
+
+test("nightly errors are recognized and carry concrete recipes", () => {
+  const cases = [
+    ["Error: EDITOR_NOT_READY", "EDITOR_NOT_READY"],
+    ["Error: Pipeline instance not found", "PIPELINE_UNAVAILABLE"],
+    ["error: script eval did not complete within its 120 s timeout", "SCRIPT_TIMEOUT"],
+    ["recompile status unavailable", "COMPILE_STATUS_UNAVAILABLE"],
+    ["Assets/Scripts/SetupRunner.cs(14,54): error CS1503: argument mismatch", "CS1503"],
+    ["error CS8805: top-level statements", "CS8805"],
+    ["error CS0029: invalid conversion", "CS0029"],
+    ["error CS9999: future diagnostic", "CS9999"],
+  ];
+  for (const [message, code] of cases) {
+    assert.equal(observeFailure("unity_execute_script", message)?.code, code);
+    assert.ok(failureHint(code).length > 20);
+  }
+  assert.match(failureHint("CS1503"), /NewSceneSetup.EmptyScene, NewSceneMode.Single/);
+});
+
+test("five repeated deferred eval failures block only the failed operation", () => {
+  let state = emptyState("D:\\game");
+  const command =
+    'dispatch_action {"id":"unity_execute_script","args":{"code":"SetupRunner.Run();"}}';
+  const failure = observeFailure("dispatch_action", "Error: EDITOR_NOT_READY", command)!;
+  for (let i = 1; i <= 5; i++) {
+    const noted = noteFailure(state, failure);
+    state = noted.state;
+    assert.equal(noted.blocked, i === 5);
+  }
+  assert.equal(operationOf("dispatch_action", command), "script_eval");
+  assert.match(repeatBlockReason(state, "dispatch_action", command) ?? "", /EDITOR_NOT_READY/);
+  assert.equal(repeatBlockReason(state, "exec", "unity command script recompile_status"), null);
+  assert.equal(repeatBlockReason(state, "edit", "edit source"), null);
+  assert.equal(repeatBlockReason(state, "unity_build_windows"), null);
 });

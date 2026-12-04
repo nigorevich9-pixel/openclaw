@@ -7,6 +7,11 @@ import {
   isUnityReadinessProbe,
   unityWaitExhaustedNote,
 } from "./src/desktop.js";
+import {
+  developerRecoveryContext,
+  reconcileDeveloperList,
+  terminalDeveloper,
+} from "./src/developer-recovery.js";
 import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
 import {
   bindSession,
@@ -99,16 +104,14 @@ export default definePluginEntry({
       ).catch((error) =>
         api.logger.warn(`unity-workflow lifecycle receipt failed: ${String(error)}`),
       );
-      if (
-        state.developerSessionKey === event.targetSessionKey &&
-        (!event.runId || !state.developerRunId || event.runId === state.developerRunId)
-      ) {
-        state.developerSessionKey = undefined;
-        state.developerSpawned = false;
-        state.developerRunId = undefined;
-        state.lastChildOutcome = event.outcome ?? event.reason;
-        state.recoveryPending = !state.buildVerified;
-        await saveState(state);
+      const released = terminalDeveloper(
+        state,
+        event.targetSessionKey,
+        event.outcome ?? event.reason,
+        event.runId,
+      );
+      if (released) {
+        await saveState(released);
         // Core delivers the completion event; the next prompt requires reconciliation.
       }
       if (state.qaSessionKey === event.targetSessionKey) {
@@ -284,7 +287,8 @@ export default definePluginEntry({
         if (
           projectPath &&
           ctx.sessionKey &&
-          (!existingBinding || existingBinding !== projectPath)
+          (!existingBinding ||
+            path.resolve(existingBinding).toLowerCase() !== path.resolve(projectPath).toLowerCase())
         ) {
           const role = roleForAgent(ctx.agentId);
           if (role) {
@@ -324,11 +328,10 @@ export default definePluginEntry({
                 entry?.status &&
                 ["done", "failed", "interrupted", "killed", "timeout"].includes(entry.status)
               ) {
-                stateForSpawn.lastChildOutcome = entry.status;
-                stateForSpawn.developerSessionKey = undefined;
-                stateForSpawn.developerRunId = undefined;
-                stateForSpawn.developerSpawned = false;
-                stateForSpawn.recoveryPending = !stateForSpawn.buildVerified;
+                Object.assign(
+                  stateForSpawn,
+                  terminalDeveloper(stateForSpawn, stateForSpawn.developerSessionKey, entry.status),
+                );
                 await saveState(stateForSpawn);
               }
             } catch {
@@ -378,7 +381,15 @@ export default definePluginEntry({
                 blockReason: `Write ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} before spawning. Then sessions_spawn ${JSON.stringify({ agentId: spawn.agentId, mode: "run", task: "Implement or verify the assigned acceptance criteria" })}.`,
               };
             }
-            const task = prepareSpawnTask(spawn.task, context);
+            const task = prepareSpawnTask(
+              spawn.task,
+              [
+                context,
+                spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            );
             if (event.toolName === "sessions_spawn") {
               const { message: _message, ...params } = event.params;
               return { params: { ...params, task } };
@@ -419,7 +430,7 @@ export default definePluginEntry({
         if (outputDir && name) {
           const created = path.join(path.resolve(outputDir), name);
           const role = roleForAgent(ctx.agentId);
-          if (role && (await canPersist(created))) {
+          if (role && !(await projectForSession(ctx.sessionKey)) && (await canPersist(created))) {
             await bindSession(ctx.sessionKey, created, role);
           }
         }
@@ -429,6 +440,17 @@ export default definePluginEntry({
       const projectPath = located && (await canPersist(located)) ? located : undefined;
       if (!projectPath || event.toolName === "workflow_advance") {
         return;
+      }
+      if (
+        ctx.agentId === "main" &&
+        !event.error &&
+        (event.toolName === "subagents" ||
+          (event.toolName === "dispatch_action" &&
+            /(?:^|[:/])subagents$/.test(stringValue(event.params.id) ?? "")))
+      ) {
+        const state = await loadState(projectPath);
+        const released = reconcileDeveloperList(state, event.result);
+        if (released) await saveState(released);
       }
       const text = `${textOf(event.result)}\n${event.error ?? ""}`;
       if (

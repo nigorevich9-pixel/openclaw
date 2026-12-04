@@ -215,6 +215,27 @@ export async function decideUnityDesktop(input: {
   listNodes: () => Promise<DesktopNode[]>;
   stopOffscreen: (pids: number[]) => Promise<void>;
 }): Promise<{ blockReason?: string; params?: Record<string, unknown> }> {
+  // A raw GUI editor command may remain attached until the editor exits. Bound
+  // this alternative without prohibiting it or changing the caller's node.
+  if (
+    /\bUnity\.exe["']?\s+(?:.*\s)?-projectPath\s/i.test(input.command) &&
+    !/(?:^|\s)-batchmode(?:\s|$)/i.test(input.command)
+  ) {
+    const key = input.params.args ? "args" : "arguments";
+    const cap = (params: Record<string, unknown>) => ({
+      ...params,
+      timeoutSeconds:
+        typeof params.timeoutSeconds === "number" && params.timeoutSeconds > 0
+          ? Math.min(params.timeoutSeconds, 120)
+          : 120,
+    });
+    return {
+      params:
+        input.toolName === "exec"
+          ? cap(input.params)
+          : { ...input.params, [key]: cap(input.params[key] as Record<string, unknown>) },
+    };
+  }
   const kind = unityCommandKind(input.command);
   if (!kind) {
     return {};

@@ -1,5 +1,6 @@
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { loadState, readIndex } from "./io.js";
+import { terminalDeveloper } from "./developer-recovery.js";
+import { loadState, readIndex, saveState } from "./io.js";
 import type { WorkflowState } from "./logic.js";
 import { wake } from "./support.js";
 
@@ -53,13 +54,6 @@ export function registerWatchdog(api: Api): void {
                 sessionKey: state.developerSessionKey!,
                 readConsistency: "latest",
               });
-              if (
-                !entry ||
-                (entry.status &&
-                  ["done", "failed", "interrupted", "killed", "timeout"].includes(entry.status))
-              ) {
-                continue;
-              }
               const current = await loadState(project);
               if (
                 stalledDeveloper(current, ctx.scheduler.now()) !== signature ||
@@ -67,7 +61,19 @@ export function registerWatchdog(api: Api): void {
               ) {
                 continue;
               }
-              const message = `Unity watchdog: Developer ${state.developerSessionKey} for ${project} has not completed a tool or recorded activity for at least five minutes (last activity ${state.developerLastActivity}). Inspect the exact subagent, pending process and Unity desktop/Pipeline status. If actually stalled, stop that child and reconcile with workflow_inspect before reassigning only missing work. Do not implement the product yourself or start a duplicate Editor blindly.`;
+              const reason = `No Developer progress for five minutes (last activity ${state.developerLastActivity}). Check pending process and Unity desktop/Pipeline status.`;
+              const terminal =
+                entry?.status &&
+                ["done", "failed", "interrupted", "killed", "timeout"].includes(entry.status)
+                  ? terminalDeveloper(
+                      current,
+                      state.developerSessionKey!,
+                      entry.status,
+                      state.developerRunId,
+                    )
+                  : undefined;
+              await saveState({ ...(terminal ?? current), developerStallReason: reason });
+              const message = `Unity watchdog: Developer ${state.developerSessionKey} for ${project}. ${reason} First run subagents list to obtain the exact runId and terminal status. If still active, ask that Developer to stop the pending command and change launch strategy; if unresponsive, cancel that exact run and list again. If killed or otherwise terminal, call workflow_inspect and spawn a replacement with only missing work and the stall context. Inspect existing processes before launching another Editor. Do not implement the product yourself.`;
               ctx.logger.warn(message);
               if (await wake(api, state.managerSessionKey, message)) {
                 notified.set(project, signature);

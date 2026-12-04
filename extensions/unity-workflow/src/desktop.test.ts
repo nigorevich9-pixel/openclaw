@@ -278,3 +278,21 @@ test("an existing interactive editor is not launched twice", async () => {
   });
   assert.match(result.blockReason ?? "", /already running/);
 });
+
+test("raw GUI launch remains allowed but cannot attach exec for thirty minutes", async () => {
+  const command =
+    '& "C:\\Program Files\\Unity\\Hub\\Editor\\6000.6.7f1\\Editor\\Unity.exe" -projectPath D:\\Projects\\shape-clicker-v2';
+  const result = await decideUnityDesktop({
+    command,
+    toolName: "exec",
+    params: { command, host: "node", node: "Local-Unity-QA-User", timeoutSeconds: 1800 },
+    readDesktop: async () => {
+      throw new Error("not needed");
+    },
+    listNodes: async () => [],
+    stopOffscreen: async () => {},
+  });
+  assert.equal(result.blockReason, undefined);
+  assert.equal(result.params?.node, "Local-Unity-QA-User");
+  assert.equal(result.params?.timeoutSeconds, 120);
+});

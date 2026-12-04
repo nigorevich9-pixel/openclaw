@@ -45,6 +45,7 @@ export type WorkflowState = {
   developerSpawned?: boolean;
   developerRunId?: string;
   developerLastActivity?: string;
+  developerStallReason?: string;
   recoveryPending?: boolean;
   lastChildOutcome?: string;
   editorVerified?: boolean;

@@ -14,6 +14,7 @@ import {
 } from "../chat-spawned-subagent.ts";
 import { descendantCards } from "./chat-activity-operations.ts";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
+import { ActivityClock } from "./chat-message-timestamp-view.tsx";
 import { SubagentName } from "./chat-subagent-badge.tsx";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
@@ -39,33 +40,42 @@ export function ActivityOperation(props: ActivityOperationProps & { hideSummary?
       (props.options.isToolExpanded?.(context().disclosureId, props.group.card) ?? false),
   );
   return (
-    <ChatToolCard
-      card={props.group.card}
-      options={{
-        ...props.options,
-        messageKey: context().messageKey,
-        interrupted: operationRunInterrupted(props),
-        onOpenWorkspaceFile: context().onOpenWorkspaceFile,
-        expanded: expanded(),
-        hideSummary: props.hideSummary,
-        onToggleExpanded: () =>
-          props.options.onToggleToolExpanded?.(context().disclosureId, expanded()),
-        activityCards: [props.group.card, ...descendantCards(props.group)],
-        executionCards: props.group.executionCards,
-      }}
-      hasChildren={props.group.children.length > 0}
-    >
-      <Show when={expanded()}>
-        <For
-          each={props.group.children}
-          keyed={(group) => group.card.callId ?? props.contexts.get(group.card)!.disclosureId}
-        >
-          {(group) => (
-            <ActivityOperation group={group()} options={props.options} contexts={props.contexts} />
-          )}
-        </For>
+    <>
+      <ChatToolCard
+        card={props.group.card}
+        options={{
+          ...props.options,
+          messageKey: context().messageKey,
+          interrupted: operationRunInterrupted(props),
+          onOpenWorkspaceFile: context().onOpenWorkspaceFile,
+          expanded: expanded(),
+          hideSummary: props.hideSummary,
+          onToggleExpanded: () =>
+            props.options.onToggleToolExpanded?.(context().disclosureId, expanded()),
+          activityCards: [props.group.card, ...descendantCards(props.group)],
+          executionCards: props.group.executionCards,
+        }}
+        hasChildren={props.group.children.length > 0}
+      >
+        <Show when={expanded()}>
+          <For
+            each={props.group.children}
+            keyed={(group) => group.card.callId ?? props.contexts.get(group.card)!.disclosureId}
+          >
+            {(group) => (
+              <ActivityOperation
+                group={group()}
+                options={props.options}
+                contexts={props.contexts}
+              />
+            )}
+          </For>
+        </Show>
+      </ChatToolCard>
+      <Show when={!props.hideSummary}>
+        <ActivityClock timestamp={context().timestamp} />
       </Show>
-    </ChatToolCard>
+    </>
   );
 }
 
@@ -315,6 +325,7 @@ export function LifecycleOperations(props: {
           <Icon name="chevronRight" />
         </span>
       </div>
+      <ActivityClock timestamp={context().timestamp} />
       <Show when={expanded()}>
         <Show
           when={props.operations.length > 1}

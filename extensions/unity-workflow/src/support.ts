@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import {
   fileExists,
   fileMtime,
@@ -89,6 +89,22 @@ export async function unity(projectPath: string, args: string[], timeoutMs: numb
   );
 }
 
+// Only a direct child of D:/Projects in an explicit Unity assignment is a pending product root.
+// Do not create workflow files before the CLI has initialized that root.
+export function requestedUnityRoot(message: string): string | undefined {
+  if (!/\bunity\b|юнити/i.test(message)) {
+    return undefined;
+  }
+  const root = projectPathFromText(message);
+  if (!root || path.dirname(path.resolve(root)).toLowerCase() !== PROJECTS_ROOT.toLowerCase()) {
+    return undefined;
+  }
+  if (["assets", "unity-game-studio", "openclaw"].includes(path.basename(root).toLowerCase())) {
+    return undefined;
+  }
+  return path.resolve(root);
+}
+
 export async function resolveProject(
   toolName: string,
   params: Record<string, unknown>,
@@ -96,7 +112,11 @@ export async function resolveProject(
   sessionKey: string | undefined,
 ): Promise<string | undefined> {
   const bound = await projectForSession(sessionKey);
-  // Explicit new project assignment wins; a bound path is the fallback, not a permanent manager lock.
+  // A child launch inherits the session binding; task text cannot reassign an existing project.
+  const spawned = spawnOf(toolName, params);
+  if (spawned && bound) {
+    return bound;
+  }
   const direct = stringValue(params.projectPath) ?? stringValue(nested(params, "projectPath"));
   if (direct) {
     return path.resolve(direct);
@@ -117,7 +137,6 @@ export async function resolveProject(
     const enclosing = await enclosingUnityProject(requestedPath);
     if (enclosing) return enclosing;
   }
-  const spawned = spawnOf(toolName, params);
   if (spawned?.task) {
     const found = projectPathFromText(spawned.task);
     if (found && (await canPersist(found))) return found;
@@ -133,7 +152,7 @@ export function spawnOf(
   if (toolName === "sessions_spawn") {
     return {
       agentId: stringValue(params.agentId),
-      task: stringValue(params.task) ?? stringValue(params.message),
+      task: stringValue(params.message) ?? stringValue(params.task),
     };
   }
   if (toolName !== "dispatch_action") {
@@ -146,8 +165,12 @@ export function spawnOf(
   const args = recordValue(params.args) ?? recordValue(params.arguments) ?? {};
   return {
     agentId: stringValue(args.agentId),
-    task: stringValue(args.task) ?? stringValue(args.message),
+    task: stringValue(args.message) ?? stringValue(args.task),
   };
+}
+
+export function prepareSpawnTask(task: string, context: string): string {
+  return task.startsWith(context + "\n") ? task : `${context}\n${task}`;
 }
 
 export function commandOf(toolName: string, params: Record<string, unknown>): string {

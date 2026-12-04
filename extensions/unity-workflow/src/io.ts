@@ -84,15 +84,22 @@ export async function saveState(state: WorkflowState): Promise<void> {
   await rename(temp, file);
 }
 
-export async function bindSession(
+export async function rememberSessionProject(
   sessionKey: string,
   projectPath: string,
-  role: "manager" | "developer" | "qa",
 ): Promise<void> {
   const index = await readIndex();
   index[sessionKey] = projectPath;
   await mkdir(path.dirname(INDEX_PATH), { recursive: true });
   await writeFile(INDEX_PATH, JSON.stringify(index, null, 2), "utf8");
+}
+
+export async function bindSession(
+  sessionKey: string,
+  projectPath: string,
+  role: "manager" | "developer" | "qa",
+): Promise<void> {
+  await rememberSessionProject(sessionKey, projectPath);
   const state = await loadState(projectPath);
   if (role === "manager") {
     state.managerSessionKey = sessionKey;

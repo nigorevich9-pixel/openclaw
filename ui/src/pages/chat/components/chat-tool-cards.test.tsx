@@ -939,3 +939,15 @@ it("opens the original execution receipt without repeating it in the expanded ch
     expect.objectContaining({ kind: "tool-output", card: execution }),
   );
 });
+
+it("shows the complete expanded subagent assignment beyond 400 characters", async () => {
+  const task = "Implement the requested scene. ".repeat(30) + "FINAL ACCEPTANCE CRITERION";
+  const args = { agentId: "developer", task };
+  const container = await mountCard({
+    id: "spawn-full-task",
+    name: "sessions_spawn",
+    args,
+    inputText: JSON.stringify(args),
+  });
+  expect(container.textContent).toContain("FINAL ACCEPTANCE CRITERION");
+});

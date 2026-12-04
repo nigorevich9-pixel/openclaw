@@ -104,6 +104,10 @@ export function collectActivityGroup(
         cards.push(card);
         toolContexts.set(card, {
           messageKey: entry.key,
+          timestamp:
+            typeof asNullableRecord(entry.message)?.timestamp === "number"
+              ? Number(asNullableRecord(entry.message)?.timestamp)
+              : undefined,
           runId: card.runId ?? runId,
           disclosureId: `${entry.key}:toolcard:${index}`,
           onOpenWorkspaceFile: fileOptions.onOpenWorkspaceFile,

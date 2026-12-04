@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
@@ -173,7 +173,12 @@ export function createProjectTool(editorVersion: string) {
         });
       }
       if (await fileExists(projectPath)) {
-        return jsonResult({ ok: false, reason: `Project already exists: ${projectPath}` });
+        // Unity CLI creates the directory itself; a user-created empty target is safe to reuse.
+        const entries = await readdir(projectPath).catch(() => undefined);
+        if (!entries || entries.length) {
+          return jsonResult({ ok: false, reason: `Project already exists: ${projectPath}` });
+        }
+        await rmdir(projectPath);
       }
       const created = await runCommand(
         "unity",
@@ -285,6 +290,15 @@ export function buildWindowsTool() {
         });
       }
       Object.assign(state, clearAfterCompile(state));
+      const startHead = await gitHead(projectPath);
+      const startDirty = await gitDirty(projectPath);
+      if (!startHead || startDirty) {
+        return jsonResult({
+          ok: false,
+          reason:
+            "Commit intended Assets, Packages and ProjectSettings before building. Then call unity_build_windows again.",
+        });
+      }
       const outputExe = resolveInside(
         projectPath,
         stringValue(params.outputExe) ??
@@ -300,6 +314,7 @@ export function buildWindowsTool() {
           ok: false,
           reason: "Use a fresh output folder, never overwrite the previous build.",
         });
+      state.stage = "COMPILED";
       state.buildVerified = false;
       state.qaVerified = false;
       state.buildPath = outputExe;
@@ -307,8 +322,6 @@ export function buildWindowsTool() {
       state.exeSha256 = undefined;
       await saveState(state);
       await mkdir(path.dirname(outputExe), { recursive: true });
-      const startHead = await gitHead(projectPath);
-      const startDirty = await gitDirty(projectPath);
       const built = await unity(
         projectPath,
         [
@@ -336,18 +349,31 @@ export function buildWindowsTool() {
       const exeOk = await fileExists(outputExe);
       const exeSize = exeOk ? ((await stat(outputExe).catch(() => undefined))?.size ?? 0) : 0;
       const dataOk = await fileExists(dataDirForExe(outputExe));
+      const playerOk = await fileExists(path.join(path.dirname(outputExe), "UnityPlayer.dll"));
       state.buildPath = outputExe;
       state.buildId = status.id;
       const ok =
-        built.code === 0 && status.result === "Succeeded" && exeOk && exeSize > 0 && dataOk;
+        built.code === 0 &&
+        status.result === "Succeeded" &&
+        exeOk &&
+        exeSize > 0 &&
+        dataOk &&
+        playerOk;
       const head = await gitHead(projectPath);
+      const exeHash = ok ? await sha256File(outputExe) : undefined;
       state.buildVerified = Boolean(
-        ok && head && head === startHead && !startDirty && !(await gitDirty(projectPath)),
+        ok &&
+        status.id &&
+        exeHash &&
+        head &&
+        head === startHead &&
+        !startDirty &&
+        !(await gitDirty(projectPath)),
       );
       if (state.buildVerified) {
         state.stage = "BUILD_VERIFIED";
         state.commitSha = head;
-        state.exeSha256 = await sha256File(outputExe);
+        state.exeSha256 = exeHash;
         state.recoveryPending = false;
       }
       await saveState(state);
@@ -359,15 +385,19 @@ export function buildWindowsTool() {
         "utf8",
       );
       return jsonResult({
-        ok,
+        ok: state.buildVerified,
         result: status.result ?? "missing",
         buildId: status.id,
         outputExe,
         dataDir: dataDirForExe(outputExe),
         output: trim(statusText),
-        reason: ok
-          ? "Build succeeded. Give QA the exact outputExe and requested acceptance criteria."
-          : "Build did not produce a verified player.",
+        reason: state.buildVerified
+          ? "Build verified. Give QA the exact outputExe in its original directory; do not relocate files."
+          : !ok
+            ? "Build did not produce a complete player with UnityPlayer.dll."
+            : !status.id || !exeHash
+              ? "Build identity is incomplete (buildId or EXE hash missing). Inspect the recorded output."
+              : "Build succeeded but source changed during build. Commit intended changes and rebuild.",
       });
     },
   };
@@ -427,9 +457,13 @@ export function inspectTool() {
         buildExists: Boolean(state.buildPath && (await fileExists(state.buildPath))),
         dataExists: Boolean(state.buildPath && (await fileExists(dataDirForExe(state.buildPath)))),
         progress: progress.slice(-5000),
-        next: buildExists
-          ? "Inspect scene and launch existing build before changing it; record recoveryNote."
-          : "No recorded build. Spawn Developer with only missing criteria; inspect source/scene and fresh logs before edits. For blocked operations, supply recoveryNote describing the changed strategy.",
+        next: state.qaVerified
+          ? "SUCCESS: independent QA is recorded for the verified build. Report the result."
+          : state.buildVerified && buildExists
+            ? "READY_FOR_QA: verify the exact recorded outputExe in its original directory; do not rebuild or move it."
+            : buildExists
+              ? "Inspect scene and launch existing build before changing it; record recoveryNote."
+              : "No recorded build. Spawn Developer with only missing criteria; inspect source/scene and fresh logs before edits. For blocked operations, supply recoveryNote describing the changed strategy.",
       });
     },
   };

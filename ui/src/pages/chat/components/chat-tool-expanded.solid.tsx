@@ -40,9 +40,11 @@ function ToolOutcome(props: { outcome: ToolCardOutcome; exitCode?: number }) {
 
 const KV_MAX_KEYS = 12;
 const KV_MAX_VALUE_CHARS = 400;
-function formatKeyValue(value: unknown): string {
+function formatKeyValue(value: unknown, key: string): string {
   if (typeof value === "string") {
-    return truncateUtf16Safe(value, KV_MAX_VALUE_CHARS);
+    return key === "task" || key === "message"
+      ? value
+      : truncateUtf16Safe(value, KV_MAX_VALUE_CHARS);
   }
   if (
     value == null ||
@@ -66,7 +68,7 @@ function ArgsKeyValueList(props: { args: readonly [string, unknown][] }) {
         {(entry) => (
           <div class="chat-tool-kv__row">
             <span class="chat-tool-kv__key">{entry[0]}:</span>
-            <span class="chat-tool-kv__value">{formatKeyValue(entry[1])}</span>
+            <span class="chat-tool-kv__value">{formatKeyValue(entry[1], entry[0])}</span>
           </div>
         )}
       </For>

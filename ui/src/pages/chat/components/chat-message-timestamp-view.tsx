@@ -1,6 +1,8 @@
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
+import { isToolCallContentType } from "../../../../../src/chat/tool-content.js";
+import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
@@ -328,4 +330,50 @@ export function MessageMeta(props: {
     hasMetadata() ? [<MessageMetadata meta={props.meta} duration={duration()} />] : undefined,
   );
   return <ChatTimestamp timestamp={props.timestamp} metadata={metadata()} />;
+}
+
+/** Show the recorded activity time, never a fabricated current time for missing history. */
+export function ActivityTimestamp(props: { message: unknown; showToolCalls?: boolean }) {
+  const recordedTimestamp = createMemo(() => {
+    const message = asNullableRecord(props.message);
+    const timestamp = message?.timestamp;
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
+      return undefined;
+    }
+    const activity =
+      messageSubagentCompletions(props.message).length > 0 ||
+      (props.showToolCalls !== false &&
+        Array.isArray(message?.content) &&
+        message.content.some((item) => isToolCallContentType(asNullableRecord(item)?.type)));
+    return activity ? timestamp : undefined;
+  });
+  return <ActivityClock timestamp={recordedTimestamp()} />;
+}
+
+export function ActivityClock(props: { timestamp?: number }) {
+  const date = createMemo(() => {
+    if (props.timestamp === undefined) {
+      return undefined;
+    }
+    const value = new Date(props.timestamp);
+    return Number.isFinite(value.getTime()) ? value : undefined;
+  });
+  return (
+    <Show when={date()}>
+      {(value) => (
+        <time
+          class="chat-group-timestamp"
+          datetime={value().toISOString()}
+          title={value().toLocaleString()}
+        >
+          {value().toLocaleTimeString(undefined, {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+          })}
+        </time>
+      )}
+    </Show>
+  );
 }

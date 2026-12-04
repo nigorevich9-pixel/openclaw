@@ -368,7 +368,10 @@ export function failureHint(code: string): string {
 export function clearAfterCompile(state: WorkflowState): WorkflowState {
   return touch({
     ...state,
-    stage: "COMPILED",
+    stage:
+      state.buildVerified && (state.stage === "BUILD_VERIFIED" || state.stage === "QA_PASSED")
+        ? state.stage
+        : "COMPILED",
     compileVerified: true,
     previousStage: undefined,
     blockedReason: undefined,
@@ -385,7 +388,7 @@ export function spawnBlockReason(
   _stage: WorkflowState["stage"] | undefined,
   developerAlreadySpawned = false,
 ): string | null {
-  if (!agentId?.trim()) {
+  if (agentId !== "developer" && agentId !== "qa") {
     return "sessions_spawn requires agentId set to developer or qa.";
   }
   if (agentId === "developer" && developerAlreadySpawned) {

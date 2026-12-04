@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isDeferredToolResult, jsonResult, parseCompile } from "./support.ts";
+import {
+  isDeferredToolResult,
+  jsonResult,
+  parseCompile,
+  prepareSpawnTask,
+  requestedUnityRoot,
+  spawnOf,
+} from "./support.ts";
 
 test("failed tool output contains the recovery recipe and retry limit", () => {
   const result = jsonResult({ ok: false, output: "Error: EDITOR_NOT_READY" });
@@ -45,4 +52,30 @@ test("only an actual deferred tool response is a duplicate, not a dispatch schem
     isDeferredToolResult(jsonResult({ ok: false, output: "Error: EDITOR_NOT_READY" })),
     false,
   );
+});
+
+test("spawn preserves the full manager assignment instead of the short task label", () => {
+  const message = "Implement the requested scene. ".repeat(40) + "Final acceptance criterion";
+  const spawn = spawnOf("dispatch_action", {
+    id: "sessions_spawn",
+    args: { agentId: "developer", task: "setup-v3", message },
+  });
+  assert.equal(spawn?.task, message);
+  const context = "Assigned product root: D:/Projects/Game.";
+  const full = prepareSpawnTask(message, context);
+  assert.equal(prepareSpawnTask(full, context), full);
+  assert.ok(full.endsWith("Final acceptance criterion"));
+});
+
+test("pins the requested Unity product before project creation instead of deriving it from a child label", () => {
+  if (process.platform !== "win32") {
+    return;
+  }
+  assert.equal(
+    requestedUnityRoot(
+      "Create a Unity project in D:\\Projects\\clicker-game4. Assets are D:\\Projects\\assets.",
+    ),
+    "D:\\Projects\\clicker-game4",
+  );
+  assert.equal(requestedUnityRoot("Read Unity assets from D:\\Projects\\assets."), undefined);
 });

@@ -44,7 +44,7 @@ import { messageReactionOptions } from "./chat-message-reaction-model.ts";
 import { ChatSendStatus, ChatSteerNow, ChatSteerRow } from "./chat-message-send-status-view.tsx";
 import { StreamGroupParts } from "./chat-message-stream-view.tsx";
 import type { AssistantMessageDisclosure } from "./chat-message-text-view.tsx";
-import { MessageMeta } from "./chat-message-timestamp-view.tsx";
+import { ActivityTimestamp, MessageMeta } from "./chat-message-timestamp-view.tsx";
 import {
   NO_REPLY_LINE,
   resolveGroupReplyLine,
@@ -186,6 +186,7 @@ function PreparedMessage(props: {
           }
         />
       </Show>
+      <ActivityTimestamp message={props.item.message} showToolCalls={props.options.showToolCalls} />
       <Show when={resumed()}>
         {(handoff) => (
           <ChatHandoffResume

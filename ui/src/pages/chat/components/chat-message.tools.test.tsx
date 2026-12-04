@@ -170,6 +170,26 @@ describe("grouped chat rendering", () => {
       {},
     );
     expect(harness.view.textContent!.match(/Composer fix finished/g)).toHaveLength(1);
+    expect(
+      harness.view.querySelector(
+        'time[datetime="1970-01-01T00:00:00.010Z"], time[datetime="1970-01-01T00:00:00.011Z"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it("shows the recorded clock time of a tool launch", async () => {
+    const timestamp = Date.UTC(2026, 11, 4, 8, 37, 12);
+    const call = {
+      ...createAssistantMessage([
+        createToolCall("spawn-clock", "sessions_spawn", {
+          agentId: "developer",
+          task: "Implement",
+        }),
+      ]),
+      timestamp,
+    };
+    await renderToolGroups(groupsOf(buildItems({ messages: [call] })), {});
+    expect(harness.view.querySelector('time[datetime="2026-12-04T08:37:12.000Z"]')).not.toBeNull();
   });
 
   function toolResultEntry(key: string, ...args: Parameters<typeof createToolResultMessage>) {

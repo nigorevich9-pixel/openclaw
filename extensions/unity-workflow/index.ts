@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { readUnityDesktop, stopUnityProcesses } from "./src/desktop-win.js";
@@ -6,10 +6,9 @@ import { decideUnityDesktop, unityWaitExhaustedNote } from "./src/desktop.js";
 import {
   bindSession,
   fileMtime,
-  gitHead,
-  gitDirty,
   loadState,
   projectForSession,
+  rememberSessionProject,
   roleForAgent,
   saveState,
 } from "./src/io.js";
@@ -31,7 +30,9 @@ import {
   isDeferredToolResult,
   mtimesFor,
   parseCompile,
+  prepareSpawnTask,
   resolveProject,
+  requestedUnityRoot,
   shellCommand,
   spawnOf,
   stringValue,
@@ -65,6 +66,13 @@ export default definePluginEntry({
       const projectPath = await projectForSession(ctx.requesterSessionKey);
       if (!projectPath || !["developer", "qa"].includes(event.agentId)) return;
       await bindSession(event.childSessionKey, projectPath, event.agentId as "developer" | "qa");
+      await appendFile(
+        path.join(projectPath, ".openclaw", "AGENT_RUNS.md"),
+        `\n- ${new Date().toISOString()} START ${event.agentId} ${event.childSessionKey} run=${event.runId}\n`,
+        "utf8",
+      ).catch((error) =>
+        api.logger.warn(`unity-workflow lifecycle receipt failed: ${String(error)}`),
+      );
       if (event.agentId === "developer") {
         const state = await loadState(projectPath);
         state.developerRunId = event.runId;
@@ -77,6 +85,13 @@ export default definePluginEntry({
       const projectPath = await projectForSession(event.targetSessionKey);
       if (!projectPath) return;
       const state = await loadState(projectPath);
+      await appendFile(
+        path.join(projectPath, ".openclaw", "AGENT_RUNS.md"),
+        `\n- ${new Date(event.endedAt ?? Date.now()).toISOString()} END ${event.targetSessionKey} run=${event.runId ?? "unknown"} outcome=${event.outcome ?? event.reason}\n`,
+        "utf8",
+      ).catch((error) =>
+        api.logger.warn(`unity-workflow lifecycle receipt failed: ${String(error)}`),
+      );
       if (
         state.developerSessionKey === event.targetSessionKey &&
         (!event.runId || !state.developerRunId || event.runId === state.developerRunId)
@@ -85,7 +100,7 @@ export default definePluginEntry({
         state.developerSpawned = false;
         state.developerRunId = undefined;
         state.lastChildOutcome = event.outcome ?? event.reason;
-        state.recoveryPending = true;
+        state.recoveryPending = !state.buildVerified;
         await saveState(state);
         // Core delivers the completion event; the next prompt requires reconciliation.
       }
@@ -97,7 +112,13 @@ export default definePluginEntry({
 
     const boundSessions = new Set<string>();
     api.on("before_prompt_build", async (event, ctx) => {
-      const projectPath = await projectForSession(ctx.sessionKey);
+      let projectPath = await projectForSession(ctx.sessionKey);
+      if (!projectPath && ctx.agentId === "main" && ctx.sessionKey) {
+        projectPath = requestedUnityRoot(event.currentUserMessage ?? "");
+        if (projectPath) {
+          await rememberSessionProject(ctx.sessionKey, projectPath);
+        }
+      }
       if (projectPath && ctx.sessionKey) boundSessions.add(ctx.sessionKey);
       const state = projectPath ? await loadState(projectPath) : undefined;
       const note = unityWaitExhaustedNote(
@@ -175,14 +196,13 @@ export default definePluginEntry({
         const projectPath = located && (await canPersist(located)) ? located : undefined;
         const existingBinding = await projectForSession(ctx.sessionKey);
         if (
-          projectPath &&
+          located &&
           existingBinding &&
-          roleForAgent(ctx.agentId) !== "manager" &&
-          path.resolve(existingBinding).toLowerCase() !== path.resolve(projectPath).toLowerCase()
+          path.resolve(existingBinding).toLowerCase() !== path.resolve(located).toLowerCase()
         ) {
           return {
             block: true,
-            blockReason: `Assigned project is ${existingBinding}; do not switch to ${projectPath}.`,
+            blockReason: `Assigned project is ${existingBinding}; do not switch to ${located}.`,
           };
         }
         if (
@@ -198,7 +218,28 @@ export default definePluginEntry({
         }
         const spawn = spawnOf(event.toolName, event.params);
         if (spawn) {
+          if (
+            ctx.agentId === "main" &&
+            !projectPath &&
+            ["developer", "qa"].includes(spawn.agentId ?? "")
+          ) {
+            return {
+              block: true,
+              blockReason:
+                "Initialize the requested product with unity_create_project (or inspect an existing Unity project) before spawning. Never choose an alternate root.",
+            };
+          }
           const stateForSpawn = projectPath ? await loadState(projectPath) : undefined;
+          if (
+            stateForSpawn &&
+            projectPath &&
+            ctx.agentId === "main" &&
+            ctx.sessionKey &&
+            !stateForSpawn.managerSessionKey
+          ) {
+            stateForSpawn.managerSessionKey = ctx.sessionKey;
+            await saveState(stateForSpawn);
+          }
           // Reconcile persisted status as well as hooks; this also repairs bindings
           // left over after a Gateway restart or a lost terminal event.
           if (stateForSpawn?.developerSessionKey) {
@@ -216,7 +257,7 @@ export default definePluginEntry({
                 stateForSpawn.developerSessionKey = undefined;
                 stateForSpawn.developerRunId = undefined;
                 stateForSpawn.developerSpawned = false;
-                stateForSpawn.recoveryPending = true;
+                stateForSpawn.recoveryPending = !stateForSpawn.buildVerified;
                 await saveState(stateForSpawn);
               }
             } catch {
@@ -248,13 +289,29 @@ export default definePluginEntry({
             };
           }
           if (projectPath && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
-            const task = `Assigned product root: ${projectPath}. Studio is instructions only. HEAD: ${(await gitHead(projectPath)) ?? "unborn"}; dirty: ${await gitDirty(projectPath)}. Existing build: ${stateForSpawn?.buildPath ?? "none"}. Read .openclaw/TASK_PROGRESS.md if present and D:/Projects/unity-game-studio/skills/windows-unity-tools/UNITY_RECIPES.md; inspect existing work first.\n${spawn.task}`;
-            if (event.toolName === "sessions_spawn") return { params: { ...event.params, task } };
+            const context = `Assigned product root: ${projectPath}. Studio is instructions only. Read ACCEPTANCE_CRITERIA.md and .openclaw/TASK_PROGRESS.md; inspect existing work first.`;
+            const criteria = await readFile(
+              path.join(projectPath, "ACCEPTANCE_CRITERIA.md"),
+              "utf8",
+            ).catch(() => "");
+            if (!criteria.trim()) {
+              return {
+                block: true,
+                blockReason:
+                  "Write ACCEPTANCE_CRITERIA.md in the assigned product root before spawning Developer or QA.",
+              };
+            }
+            const task = prepareSpawnTask(spawn.task, context);
+            if (event.toolName === "sessions_spawn") {
+              const { message: _message, ...params } = event.params;
+              return { params: { ...params, task } };
+            }
             const key = event.params.args ? "args" : "arguments";
+            const { message: _message, ...args } = event.params[key] as Record<string, unknown>;
             return {
               params: {
                 ...event.params,
-                [key]: { ...(event.params[key] as Record<string, unknown>), task },
+                [key]: { ...args, task },
               },
             };
           }

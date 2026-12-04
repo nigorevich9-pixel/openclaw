@@ -28,9 +28,9 @@ export async function wakeFor(
   const sessionKey = preferred ?? state.managerSessionKey;
   const direct =
     target === "developer"
-      ? `QA failed ${state.projectPath}. ${reason} Inspect the fresh Player.log and diagnose the concrete cause before editing or rebuilding. Fix the game, commit, run unity_build_windows, and workflow_advance from the current stage. Do not recreate the project.`
+      ? `QA failed ${state.projectPath}. ${reason} Inspect the fresh Player.log and diagnose the concrete cause before editing or rebuilding. Fix the game, commit, self-test interactive criteria on that HEAD, then build. Do not recreate the project.`
       : target === "qa"
-        ? `Build verified for ${state.projectPath} at ${state.buildPath ?? "the recorded exe"} sha ${state.commitSha ?? "unknown"} hash ${state.exeSha256 ?? "unknown"}. Verify only the assigned acceptance criteria and call workflow_advance QA_PASSED with a fresh screenshot; use actual input only when requested.`
+        ? `Build verified for ${state.projectPath} at ${state.buildPath ?? "the recorded exe"} sha ${state.commitSha ?? "unknown"} hash ${state.exeSha256 ?? "unknown"}. Verify only the assigned acceptance criteria and call workflow_advance QA_PASSED with exact buildId and fresh evidence or QA_FAILED with exact buildId, defect and Player.log.`
         : reason;
   const message =
     preferred || target === "manager"
@@ -291,6 +291,12 @@ export function publicState(state: WorkflowState) {
           ? "BLOCKED"
           : "IN_PROGRESS",
     editorVerified: state.editorVerified ?? false,
+    interactiveRequired: state.interactiveRequired ?? false,
+    editorVerifiedHead: state.editorVerifiedHead ?? null,
+    qaFailed: state.qaFailed,
+    failedBuild: state.failedBuild ?? null,
+    buildWarning: state.buildWarning ?? null,
+    developerLastProgress: state.developerLastProgress ?? null,
     recoveryPending: state.recoveryPending ?? false,
     compileVerified: state.compileVerified,
     buildVerified: state.buildVerified,

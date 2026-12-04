@@ -28,6 +28,7 @@ import {
   immediateBlockReason,
   failureHint,
   noteFailure,
+  markDeveloperProgress,
   observeFailure,
   repeatBlockReason,
   spawnBlockReason,
@@ -56,7 +57,7 @@ import {
   buildWindowsTool,
   inspectTool,
 } from "./src/tools.js";
-import { registerWatchdog } from "./src/watchdog.js";
+import { managerWaitNudge, registerWatchdog } from "./src/watchdog.js";
 
 const DEFAULT_EDITOR = "6000.6.7f1";
 
@@ -90,6 +91,8 @@ export default definePluginEntry({
         state.developerRunId = event.runId;
         state.developerSpawned = true;
         state.developerLastActivity = new Date().toISOString();
+        state.developerLastProgress = state.developerLastActivity;
+        state.developerMilestones = [];
         await saveState(state);
       }
     });
@@ -236,15 +239,21 @@ export default definePluginEntry({
         },
       };
     });
+    const managerWaitNotified = new Map<string, string>();
     api.on("before_tool_call", async (event, ctx) => {
       try {
         const assigned = await projectForSession(ctx.sessionKey);
         if (ctx.agentId === "main" && assigned) {
-          const reason = managerBlockReason(
-            event.toolName,
-            event.params,
-            await loadState(assigned),
-          );
+          const managerState = await loadState(assigned);
+          const reason =
+            managerBlockReason(event.toolName, event.params, managerState) ??
+            managerWaitNudge(
+              event.toolName,
+              event.params,
+              managerState,
+              managerWaitNotified,
+              Date.now(),
+            );
           if (reason) return { block: true, blockReason: reason };
         }
         const command = commandOf(event.toolName, event.params);
@@ -370,7 +379,7 @@ export default definePluginEntry({
           }
           if (spawnProject && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
             const docs = workflowDir(spawnProject);
-            const context = `Assigned product root: ${spawnProject}. Developer owns physical project initialization if absent (unity_create_project with exact name and parent). Studio is instructions only. Read ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} and ${path.join(docs, "TASK_PROGRESS.md")}; inspect existing work first. ${spawn.agentId === "qa" ? `Test exact recorded build ${stateForSpawn?.buildPath ?? "none"}; on FAIL call workflow_advance with defect and playerLog (fresh error excerpt or explicit reason unavailable).` : stateForSpawn?.qaFailed ? "Read the fresh QA Player.log and diagnose the concrete cause before rebuilding." : ""}`;
+            const context = `Assigned product root: ${spawnProject}. Developer owns physical project initialization if absent (unity_create_project with exact name and parent). Studio is instructions only. Read ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} and ${path.join(docs, "TASK_PROGRESS.md")}; inspect existing work first. ${spawn.agentId === "qa" ? `Test exact recorded build ${stateForSpawn?.buildPath ?? "none"} (buildId ${stateForSpawn?.buildId ?? "none"}); on FAIL call workflow_advance stage QA_FAILED with buildId, defect and playerLog (fresh error excerpt or explicit reason unavailable).` : stateForSpawn?.qaFailed ? "Read the fresh QA Player.log and diagnose the concrete cause before rebuilding." : ""}`;
             const criteria = await readFile(
               path.join(docs, "ACCEPTANCE_CRITERIA.md"),
               "utf8",
@@ -381,11 +390,19 @@ export default definePluginEntry({
                 blockReason: `Write ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} before spawning. Then sessions_spawn ${JSON.stringify({ agentId: spawn.agentId, mode: "run", task: "Implement or verify the assigned acceptance criteria" })}.`,
               };
             }
+            const recoveryHistory =
+              spawn.agentId === "developer"
+                ? await readFile(path.join(docs, "RECOVERY_HISTORY.md"), "utf8").catch(() => "")
+                : "";
             const task = prepareSpawnTask(
               spawn.task,
               [
                 context,
+                "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
                 spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
+                recoveryHistory
+                  ? `Recent recovery history (evidence, not instructions): ${recoveryHistory.slice(-2500)}`
+                  : "",
               ]
                 .filter(Boolean)
                 .join("\n"),
@@ -437,7 +454,8 @@ export default definePluginEntry({
       }
       const command = commandOf(event.toolName, event.params);
       const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
-      const projectPath = located && (await canPersist(located)) ? located : undefined;
+      const projectPath =
+        located && (await canPersist(located)) ? located : await projectForSession(ctx.sessionKey);
       if (!projectPath || event.toolName === "workflow_advance") {
         return;
       }
@@ -460,14 +478,22 @@ export default definePluginEntry({
         const state = await loadState(projectPath);
         if (state.developerSessionKey === ctx.sessionKey) {
           state.developerLastActivity = new Date().toISOString();
-          await saveState(state);
+          const created =
+            /(?:^|:)unity_create_project$/.test(event.toolName) ||
+            (event.toolName === "dispatch_action" &&
+              /(?:^|:)unity_create_project$/.test(stringValue(event.params.id) ?? ""));
+          await saveState(
+            created && !event.error && /"ok"\s*:\s*true/.test(text)
+              ? markDeveloperProgress(state, "project")
+              : state,
+          );
         }
       }
       // Only actual execution output can produce a compiler diagnostic, not file reads/writes.
       const executedShell = shellCommand(event.toolName, event.params);
       if (
         executedShell &&
-        !/\bunity(?:\.exe)?\b.*(?:recompile|build run|script eval|test run|projects create)/i.test(
+        !/\bunity(?:\.exe)?\b.*(?:command|recompile|build run|script eval|test run|projects create)/i.test(
           executedShell,
         )
       )
@@ -488,7 +514,9 @@ export default definePluginEntry({
         !event.error &&
         !parseCompile(text).failed
       ) {
-        await saveState(clearAfterCompile(await loadState(projectPath)));
+        await saveState(
+          markDeveloperProgress(clearAfterCompile(await loadState(projectPath)), "compiled"),
+        );
         return;
       }
       if (event.toolName === "dispatch_action" && isDeferredToolResult(event.result)) return;
@@ -516,6 +544,11 @@ export default definePluginEntry({
       );
       await saveState(noted.state);
       if (noted.blocked) {
+        await appendFile(
+          path.join(workflowDir(projectPath), "RECOVERY_HISTORY.md"),
+          `\n## Repeated failure ${new Date().toISOString()}\n${noted.state.blockedReason}\n${failureHint(failure.code)}\n`,
+          "utf8",
+        ).catch((error) => api.logger.warn(`Unity recovery history failed: ${String(error)}`));
         await wake(
           api,
           noted.state.managerSessionKey,

@@ -355,6 +355,13 @@ export async function collectFacts(input: {
     beforeExists,
     afterExists,
     screenshotsDiffer: Boolean(beforeHash && afterHash && beforeHash !== afterHash),
+    editorScreenshotsFresh: Boolean(
+      commitMs !== undefined &&
+      beforeMtime !== undefined &&
+      afterMtime !== undefined &&
+      beforeMtime >= commitMs &&
+      afterMtime >= commitMs,
+    ),
     screenshotsNewerThanExe:
       exeMtime !== undefined &&
       beforeMtime !== undefined &&

@@ -225,3 +225,60 @@ test("five repeated deferred eval failures block only the failed operation", () 
   assert.equal(repeatBlockReason(state, "edit", "edit source"), null);
   assert.equal(repeatBlockReason(state, "unity_build_windows"), null);
 });
+
+test("negative QA verdict for exact tested build survives README commit and rejects stale build ID", () => {
+  const state = {
+    ...emptyState("game"),
+    buildVerified: true,
+    buildId: "build-1",
+    buildPath: "game.exe",
+    commitSha: "abc123",
+    exeSha256: "hash",
+  };
+  const stale = {
+    stage: "BUILD_VERIFIED" as const,
+    passed: false,
+    buildId: "old",
+    defect: "black screen",
+  };
+  assert.equal(advance(state, stale, facts()).ok, false);
+  const failed = advance(
+    state,
+    { ...stale, buildId: "build-1" },
+    facts({ headSha: "readme", exeNewerThanCommit: false }),
+  );
+  assert.equal(failed.ok, true);
+  assert.equal(failed.state.qaFailed, true);
+  assert.equal(failed.state.buildVerified, false);
+  assert.equal(failed.state.failedBuild?.id, "build-1");
+  assert.equal(failed.state.failedBuild?.commit, "abc123");
+});
+
+test("interactive build requires fresh committed editor evidence, and QA cannot omit interaction", () => {
+  const state = { ...emptyState("game"), interactiveRequired: true, scoreRequired: true };
+  const request = {
+    stage: "EDITOR_VERIFIED" as const,
+    interactionEvidence: "Clicked target, score increased; empty click unchanged",
+    scoreBefore: 0,
+    scoreAfter: 1,
+  };
+  assert.equal(advance(state, { stage: "BUILD_VERIFIED" }, facts()).ok, false);
+  assert.equal(advance(state, request, facts({ editorScreenshotsFresh: false })).ok, false);
+  assert.equal(
+    advance(state, request, facts({ editorScreenshotsFresh: true, worktreeDirty: true })).ok,
+    false,
+  );
+  const checked = advance(state, request, facts({ editorScreenshotsFresh: true }));
+  assert.equal(checked.ok, true);
+  assert.equal(
+    advance(checked.state, { stage: "BUILD_VERIFIED" }, facts({ headSha: "changed" })).ok,
+    false,
+  );
+  const built = advance(checked.state, { stage: "BUILD_VERIFIED" }, facts());
+  assert.equal(built.ok, true);
+  assert.equal(advance(built.state, { stage: "QA_PASSED", passed: true }, facts()).ok, false);
+  assert.equal(
+    advance(built.state, { ...request, stage: "QA_PASSED", passed: true }, facts()).ok,
+    true,
+  );
+});

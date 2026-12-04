@@ -45,6 +45,15 @@ export type WorkflowState = {
   developerSpawned?: boolean;
   developerRunId?: string;
   developerLastActivity?: string;
+  developerLastProgress?: string;
+  developerMilestones?: string[];
+  interactiveRequired?: boolean;
+  scoreRequired?: boolean;
+  editorVerifiedHead?: string;
+  editorEvidence?: string;
+  failedBuild?: { id?: string; path?: string; commit?: string; hash?: string; defect: string };
+  buildSceneHashes?: Record<string, string>;
+  buildWarning?: string;
   developerStallReason?: string;
   recoveryPending?: boolean;
   lastChildOutcome?: string;
@@ -71,6 +80,8 @@ export type AdvanceRequest = {
   scoreAfter?: number;
   passed?: boolean;
   defect?: string;
+  buildId?: string;
+  interactionEvidence?: string;
 };
 
 export type AdvanceFacts = {
@@ -100,6 +111,7 @@ export type AdvanceFacts = {
   afterExists: boolean;
   screenshotsDiffer: boolean;
   screenshotsNewerThanExe: boolean;
+  editorScreenshotsFresh?: boolean;
 };
 
 const ERROR_RULES: Array<{ code: string; re: RegExp }> = [
@@ -233,6 +245,8 @@ export function noteFailure(
   next.lastError = failure.code;
   if (/^CS\d+/.test(failure.code)) {
     next.compileVerified = false;
+    next.editorVerified = false;
+    next.editorVerifiedHead = undefined;
     next.buildVerified = false;
     next.qaVerified = false;
   }
@@ -415,13 +429,25 @@ export function advance(
   request: AdvanceRequest,
   facts: AdvanceFacts,
 ): { ok: boolean; state: WorkflowState; reason: string; wake?: "developer" | "qa" | "manager" } {
-  if (request.stage === "QA_PASSED" && request.passed === false) {
+  if (request.passed === false && ["QA_PASSED", "BUILD_VERIFIED"].includes(request.stage)) {
     const defect = request.defect?.trim();
     if (!defect) {
       return { ok: false, state, reason: "QA FAIL requires a defect description." };
     }
+    if (request.buildId && request.buildId !== state.buildId)
+      return { ok: false, state, reason: "QA FAIL buildId does not match the recorded build." };
     const next = touch({
       ...state,
+      failedBuild: {
+        id: state.buildId,
+        path: state.buildPath,
+        commit: state.commitSha,
+        hash: state.exeSha256,
+        defect,
+      },
+      editorVerified: false,
+      editorVerifiedHead: undefined,
+      editorEvidence: undefined,
       stage: "IMPLEMENTED",
       compileVerified: false,
       buildVerified: false,
@@ -481,6 +507,23 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       if (!facts.screenshotExists || !facts.screenshotNewerThanScene) {
         return "A game_view screenshot newer than the scene is required.";
       }
+      if (state.interactiveRequired) {
+        if (
+          !facts.headSha ||
+          facts.worktreeDirty ||
+          !facts.editorScreenshotsFresh ||
+          !facts.beforeExists ||
+          !facts.afterExists ||
+          !facts.screenshotsDiffer ||
+          !request.interactionEvidence?.trim()
+        )
+          return "Interactive self-test requires committed source, fresh distinct before/after Game View screenshots and actual input observations.";
+        if (
+          state.scoreRequired &&
+          (request.scoreBefore === undefined || request.scoreAfter !== request.scoreBefore + 1)
+        )
+          return "Score self-test requires observed score +1.";
+      }
       return null;
     case "COMMITTED":
       if (!facts.headSha) {
@@ -491,6 +534,11 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       }
       return null;
     case "BUILD_VERIFIED":
+      if (
+        state.interactiveRequired &&
+        (!state.editorVerified || state.editorVerifiedHead !== facts.headSha)
+      )
+        return "Interactive self-test required for this committed source before build.";
       if (facts.buildResult !== "Succeeded") {
         return `Build result is ${facts.buildResult ?? "missing"}, not Succeeded.`;
       }
@@ -513,7 +561,24 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       if (facts.worktreeDirty || facts.headSha !== state.commitSha) {
         return "HEAD does not match the verified build SHA.";
       }
-      // Static visual tasks need one fresh screenshot; interactive tasks may supply two.
+      if (request.buildId && request.buildId !== state.buildId) return "QA buildId mismatch.";
+      if (
+        state.interactiveRequired &&
+        (!state.editorVerified || state.editorVerifiedHead !== state.commitSha)
+      )
+        return "Interactive build lacks matching editor self-test.";
+      if (
+        state.interactiveRequired &&
+        (!request.interactionEvidence?.trim() ||
+          !facts.beforeExists ||
+          !facts.afterExists ||
+          !facts.screenshotsDiffer ||
+          !facts.screenshotsNewerThanExe)
+      )
+        return "Interactive QA requires actual input observations and two fresh distinct screenshots.";
+      if (state.scoreRequired && request.scoreBefore === undefined)
+        return "QA score evidence is required.";
+      // Static visual tasks need one fresh screenshot.
       if (request.scoreBefore !== undefined || request.scoreAfter !== undefined) {
         if (
           request.scoreBefore === undefined ||
@@ -534,13 +599,18 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
 }
 
 function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFacts): WorkflowState {
-  if (request.stage === "COMPILED") return clearAfterCompile(state);
+  if (request.stage === "COMPILED")
+    return markDeveloperProgress(clearAfterCompile(state), "compiled");
   const next = touch({
     ...state,
     qaFailed: request.stage === "BUILD_VERIFIED" ? false : state.qaFailed,
   });
   next.stage = request.stage;
-  if (request.stage === "EDITOR_VERIFIED") next.editorVerified = true;
+  if (request.stage === "EDITOR_VERIFIED") {
+    next.editorVerified = true;
+    next.editorVerifiedHead = facts.headSha;
+    next.editorEvidence = request.interactionEvidence;
+  }
   if (request.stage === "COMMITTED" && facts.headSha) {
     next.commitSha = facts.headSha;
     next.buildVerified = false;
@@ -559,11 +629,28 @@ function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFact
     next.recoveryPending = false;
     next.qaFailed = false;
   }
-  return next;
+  return markDeveloperProgress(
+    next,
+    request.stage === "BUILD_VERIFIED"
+      ? "build"
+      : request.stage === "PROJECT_READY"
+        ? "project"
+        : request.stage,
+  );
 }
 
 function touch(state: WorkflowState): WorkflowState {
   return { ...state, updatedAt: new Date().toISOString() };
+}
+
+// A milestone counts once per Developer run; repeated compile/build/status calls do not reset the clock.
+export function markDeveloperProgress(state: WorkflowState, milestone: string): WorkflowState {
+  if (!state.developerSessionKey || state.developerMilestones?.includes(milestone)) return state;
+  return {
+    ...state,
+    developerLastProgress: new Date().toISOString(),
+    developerMilestones: [...(state.developerMilestones ?? []), milestone],
+  };
 }
 
 export function stateSummary(state: WorkflowState | undefined): string {
@@ -592,11 +679,14 @@ export function stateSummary(state: WorkflowState | undefined): string {
     `consecutiveFailures: ${state.consecutiveFailures}`,
     state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
     `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
+    `last meaningful progress: ${state.developerLastProgress ?? "unknown"}; milestones: ${state.developerMilestones?.join(", ") ?? "none"}`,
+    `interactive self-test required: ${state.interactiveRequired ?? false}; verified HEAD: ${state.editorVerifiedHead ?? "none"}`,
+    state.buildWarning ?? "",
     `last child outcome: ${state.lastChildOutcome ?? "none"}`,
     state.recoveryPending
       ? "RECOVERY: call workflow_inspect. If no build exists, reassign only missing work to Developer; if a build exists, inspect or send to QA. Manager must not implement source changes."
       : "",
-    "Stages are optional diagnostic evidence, not a mandatory sequence. Verify only requested acceptance criteria.",
+    "Diagnostic stages are optional except EDITOR_VERIFIED for interactive builds. Verify only requested criteria.",
     "A missing exe means the build did not succeed. Never return NO_REPLY while the assigned task is unfinished and no child is active. Final report must copy the exact state buildPath, buildId, commitSha and exeSha256 after QA_PASSED.",
   ].join("\n");
 }

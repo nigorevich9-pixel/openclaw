@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rmdir, stat, writeFile } from "no
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
+import { interactionRequirements, sceneHashes, sameSceneHashes } from "./evidence.js";
 import { approvedBuildReceipt } from "./finalization.js";
 import {
   collectFacts,
@@ -18,7 +19,7 @@ import {
   workflowDir,
   readEditorVersion,
 } from "./io.js";
-import { advance, clearAfterCompile } from "./logic.js";
+import { advance, clearAfterCompile, markDeveloperProgress } from "./logic.js";
 import {
   canPersist,
   enclosingUnityProject,
@@ -42,7 +43,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
     name: "workflow_advance",
     label: "Workflow advance",
     description:
-      "Record optional diagnostic evidence in any order. QA_PASSED requires a verified build and fresh screenshot, plus only the user-requested criteria. No mandatory PlayMode tests for static tasks.",
+      "Record evidence. Interactive tasks require EDITOR_VERIFIED before build. QA_FAILED records the tested buildId and defect independently of current HEAD. QA_PASSED requires fresh evidence.",
     parameters: Type.Object(
       {
         projectPath: Type.String(),
@@ -54,7 +55,10 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           Type.Literal("COMMITTED"),
           Type.Literal("BUILD_VERIFIED"),
           Type.Literal("QA_PASSED"),
+          Type.Literal("QA_FAILED"),
         ]),
+        buildId: Type.Optional(Type.String()),
+        interactionEvidence: Type.Optional(Type.String()),
         scenePath: Type.Optional(Type.String()),
         scriptPath: Type.Optional(Type.String()),
         screenshotPath: Type.Optional(Type.String()),
@@ -82,7 +86,11 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
       if (!underProjects(projectPath)) {
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
-      const stage = stringValue(params.stage);
+      const requestedStage = stringValue(params.stage);
+      const failed =
+        requestedStage === "QA_FAILED" ||
+        (params.passed === false && ["QA_PASSED", "BUILD_VERIFIED"].includes(requestedStage ?? ""));
+      const stage = failed ? "QA_PASSED" : requestedStage;
       if (!stage) {
         return jsonResult({ ok: false, reason: "stage is required" });
       }
@@ -94,14 +102,25 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         });
       }
       const playerLog = stringValue(params.playerLog);
-      if (stage === "QA_PASSED" && params.passed === false && !playerLog) {
+      if (failed && !playerLog) {
         return jsonResult({
           ok: false,
           reason:
-            'QA FAIL requires fresh Player.log evidence or explicit reason unavailable. Example: workflow_advance {"projectPath":"D:/Projects/my-game","stage":"QA_PASSED","passed":false,"defect":"Blue screen","playerLog":"NullReferenceException ..."}.',
+            'QA FAIL requires fresh Player.log evidence or explicit reason unavailable. Example: workflow_advance {"projectPath":"D:/Projects/my-game","stage":"QA_FAILED","buildId":"build_...","defect":"Blue screen","playerLog":"NullReferenceException ..."}.',
         });
       }
       const state = await loadState(projectPath);
+      Object.assign(
+        state,
+        interactionRequirements(
+          await readFile(
+            path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
+            "utf8",
+          ).catch(() => ""),
+        ),
+      );
+      if (stage === "QA_PASSED" && !stringValue(params.buildId))
+        return jsonResult({ ok: false, reason: "QA verdict requires exact tested buildId." });
       const compileResult =
         stage === "COMPILED"
           ? await unity(projectPath, ["script", "recompile_status"], 30_000)
@@ -121,6 +140,8 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           reason:
             "Build status does not match recorded build ID. Use unity_build_windows for a fresh build.",
         });
+      if (failed && state.buildPath && !state.buildSceneHashes)
+        state.buildSceneHashes = await sceneHashes(state.buildPath);
       const facts = await collectFacts({
         projectPath,
         expectedEditorVersion: editorVersion,
@@ -146,7 +167,9 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           afterScreenshot: stringValue(params.afterScreenshot),
           scoreBefore: numberValue(params.scoreBefore),
           scoreAfter: numberValue(params.scoreAfter),
-          passed: typeof params.passed === "boolean" ? params.passed : undefined,
+          passed: failed ? false : typeof params.passed === "boolean" ? params.passed : undefined,
+          buildId: stringValue(params.buildId),
+          interactionEvidence: stringValue(params.interactionEvidence),
           defect:
             stringValue(params.defect) && playerLog
               ? `${stringValue(params.defect)}\nPlayer.log: ${playerLog.slice(0, 3000)}`
@@ -155,6 +178,12 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         facts,
       );
       await saveState(result.state);
+      if (result.ok && failed)
+        await appendFile(
+          path.join(workflowDir(projectPath), "BUILD_HISTORY.md"),
+          `\nQA FAIL: ${params.buildId} — ${result.state.lastError}\n`,
+          "utf8",
+        );
       if (result.ok && result.wake) {
         await wakeFor(api, result.state, result.wake, result.reason);
       }
@@ -320,6 +349,11 @@ export function buildWindowsTool() {
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
       const state = await loadState(projectPath);
+      const criteria = await readFile(
+        path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
+        "utf8",
+      ).catch(() => "");
+      Object.assign(state, interactionRequirements(criteria));
       const compileStatus = await unity(projectPath, ["script", "recompile_status"], 30_000);
       const compile = parseCompile(`${compileStatus.stdout}\n${compileStatus.stderr}`);
       if (compileStatus.code !== 0 || compile.failed) {
@@ -333,7 +367,8 @@ export function buildWindowsTool() {
           reason: "Compilation is not clean.",
         });
       }
-      Object.assign(state, clearAfterCompile(state));
+      Object.assign(state, markDeveloperProgress(clearAfterCompile(state), "compiled"));
+      await saveState(state);
       const startHead = await gitHead(projectPath);
       const startDirty = await gitDirty(projectPath);
       if (!startHead || startDirty) {
@@ -343,6 +378,17 @@ export function buildWindowsTool() {
             "Commit intended Assets, Packages and ProjectSettings before building. Then call unity_build_windows again.",
         });
       }
+      if (
+        state.interactiveRequired &&
+        (!state.editorVerified || state.editorVerifiedHead !== startHead)
+      )
+        return jsonResult({
+          ok: false,
+          reason:
+            "Interactive criteria require EDITOR_VERIFIED on this clean committed HEAD: actual Play Mode input, fresh before/after screenshots, interactionEvidence and score if requested. Do not build until verified.",
+        });
+      const previousHashes = state.buildSceneHashes;
+      const previousFailed = state.qaFailed;
       const outputExe = resolveInside(
         projectPath,
         stringValue(params.outputExe) ??
@@ -420,12 +466,18 @@ export function buildWindowsTool() {
         state.commitSha = head;
         state.exeSha256 = exeHash;
         state.recoveryPending = false;
+        state.buildSceneHashes = await sceneHashes(outputExe);
+        state.buildWarning =
+          previousFailed && sameSceneHashes(previousHashes, state.buildSceneHashes)
+            ? "Rendering data unchanged since failed build. Inspect scene/save/build selection before another QA if fixing visuals."
+            : undefined;
+        Object.assign(state, markDeveloperProgress(state, "build"));
       }
       await saveState(state);
       const checkpoint = path.join(workflowDir(projectPath), "BUILD_HISTORY.md");
       await appendFile(
         checkpoint,
-        `\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
+        `\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nWarning: ${state.buildWarning ?? "none"}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
         "utf8",
       );
       return jsonResult({
@@ -435,6 +487,7 @@ export function buildWindowsTool() {
         outputExe,
         dataDir: dataDirForExe(outputExe),
         output: trim(statusText),
+        warning: state.buildWarning,
         reason: state.buildVerified
           ? "Build verified. Give QA the exact outputExe in its original directory; do not relocate files."
           : !ok

@@ -75,5 +75,5 @@ export function reconcileDeveloperList(
 
 export function developerRecoveryContext(state: WorkflowState | undefined): string {
   if (!state?.lastChildOutcome && !state?.developerStallReason) return "";
-  return `Previous Developer outcome: ${state.lastChildOutcome ?? "unknown"}. ${state.developerStallReason ?? ""} Last recorded error: ${state.lastError ?? "none"}. Resume existing work, not project creation. Inspect pending processes, logs and Pipeline; use the interactive Local-Unity-QA-User node for GUI. Try a changed strategy, not the same failed launch.`;
+  return `Previous Developer outcome: ${state.lastChildOutcome ?? "unknown"}. ${state.developerStallReason ?? ""} Last recorded error: ${state.lastError ?? "none"}. Failed build: ${state.failedBuild?.id ?? "none"} at ${state.failedBuild?.path ?? "none"}. ${state.failedBuild?.defect ?? ""} Read TASK_PROGRESS.md for previous hypotheses; do not repeat an ineffective fix. Resume existing work, not project creation. Inspect pending processes, logs and Pipeline; use the interactive Local-Unity-QA-User node for GUI. Try a changed strategy, not the same failed launch.`;
 }

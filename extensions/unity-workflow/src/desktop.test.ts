@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   decideUnityDesktop,
+  isUnityReadinessProbe,
   launchAndWaitBlockReason,
   offscreenEditorsForProject,
   pickDesktopNode,
@@ -95,6 +96,7 @@ test("a desktop dialog stops the wait and a missing project path does too", () =
 test("an off-screen editor is selected only for its own project", () => {
   assert.equal(offscreenEditorsForProject(desktop, "D:\\Projects\\Project 2")[0]?.pid, 32020);
   assert.equal(offscreenEditorsForProject(desktop, "D:\\Projects\\Other").length, 0);
+  assert.equal(offscreenEditorsForProject(desktop, "D:\\Projects\\Project").length, 0);
 });
 
 test("the desktop node is a connected local windows node, preferring a Unity name", () => {
@@ -153,7 +155,7 @@ test("opening from session 0 is moved to the node and the off-screen editor is s
     },
   });
   assert.deepEqual(stopped, [[32020]]);
-  assert.deepEqual(decision.params, { host: "node", node: "desk" });
+  assert.deepEqual(decision.params, { host: "node", node: "desk", timeoutSeconds: 35 });
   assert.equal(decision.blockReason, undefined);
 });
 
@@ -178,7 +180,12 @@ test("dispatch args keep the original command when the host is added", () => {
     "desk",
   );
   assert.deepEqual(params, {
-    args: { command: "unity projects open D:\\game", host: "node", node: "desk" },
+    args: {
+      command: "unity projects open D:\\game",
+      host: "node",
+      node: "desk",
+      timeoutSeconds: 35,
+    },
   });
 });
 
@@ -207,7 +214,9 @@ test("healthy editor wait becomes a bounded status snapshot", async () => {
     params: { command },
     readDesktop: async () => ({
       ...desktop,
-      processes: desktop.processes.map((p) => ({ ...p, sessionId: desktop.consoleSessionId })),
+      processes: desktop.processes.map((p) =>
+        Object.assign({}, p, { sessionId: desktop.consoleSessionId }),
+      ),
     }),
     listNodes: async () => [],
     stopOffscreen: async () => {},
@@ -215,4 +224,57 @@ test("healthy editor wait becomes a bounded status snapshot", async () => {
   assert.equal(result.blockReason, undefined);
   assert.equal(result.params?.timeoutSeconds, 35);
   assert.doesNotMatch(String(result.params?.command), /until-ready/);
+});
+
+test("direct desktop launch is bounded too", async () => {
+  const command = 'unity projects open "D:\\Projects\\Project 2"';
+  const result = await decideUnityDesktop({
+    command,
+    toolName: "exec",
+    params: { command, timeoutSeconds: 900 },
+    readDesktop: async () => ({
+      ...desktop,
+      gatewaySessionId: desktop.consoleSessionId,
+      processes: [],
+    }),
+    listNodes: async () => [],
+    stopOffscreen: async () => {},
+  });
+  assert.equal(result.params?.timeoutSeconds, 35);
+});
+
+test("readiness polling is bounded and does not represent developer progress", async () => {
+  const command = "unity pipeline editors";
+  assert.equal(isUnityReadinessProbe(command), true);
+  assert.equal(isUnityReadinessProbe("unity status --project-path D:/game"), true);
+  assert.equal(isUnityReadinessProbe("unity command console status --project-path D:/game"), false);
+  const result = await decideUnityDesktop({
+    command,
+    toolName: "exec",
+    params: { command, timeoutSeconds: 900 },
+    readDesktop: async () => {
+      throw new Error("snapshot not needed");
+    },
+    listNodes: async () => [],
+    stopOffscreen: async () => {},
+  });
+  assert.equal(result.params?.timeoutSeconds, 35);
+});
+
+test("an existing interactive editor is not launched twice", async () => {
+  const command = 'unity projects open "D:\\Projects\\Project 2"';
+  const result = await decideUnityDesktop({
+    command,
+    toolName: "exec",
+    params: { command },
+    readDesktop: async () => ({
+      ...desktop,
+      processes: desktop.processes.map((p) =>
+        Object.assign({}, p, { sessionId: desktop.consoleSessionId }),
+      ),
+    }),
+    listNodes: async () => [],
+    stopOffscreen: async () => {},
+  });
+  assert.match(result.blockReason ?? "", /already running/);
 });

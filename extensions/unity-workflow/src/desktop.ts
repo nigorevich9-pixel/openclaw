@@ -21,7 +21,7 @@ export type DesktopNode = {
   connectedAtMs?: number;
 };
 
-export type UnityCommandKind = "launch" | "wait" | "launch-and-wait";
+export type UnityCommandKind = "launch" | "wait" | "launch-and-wait" | "probe";
 
 const UNITY_EXECUTABLE =
   /(?:^|[\s"'&|(])(?:"[^"]*[\\/]unity(?:\.exe)?"|[^\s"'&|(]*[\\/]unity(?:\.exe)?|(?<![\\/\w.-])unity(?:\.exe)?)(?=\s|"|'|$)/i;
@@ -49,7 +49,19 @@ export function unityCommandKind(command: string): UnityCommandKind | null {
   if (launch) {
     return "launch";
   }
+  if (isUnityReadinessProbe(command)) {
+    return "probe";
+  }
   return null;
+}
+
+export function isUnityReadinessProbe(command: string): boolean {
+  return (
+    UNITY_EXECUTABLE.test(command) &&
+    /\bunity(?:\.exe)?["']?\s+(?:--non-interactive\s+)?(?:status\b|pipeline\s+editors\b)/i.test(
+      command,
+    )
+  );
 }
 
 export function projectPathFromUnityCommand(command: string): string | undefined {
@@ -76,7 +88,11 @@ function holdsProject(process: UnityProcess, projectPath: string | undefined): b
   if (!projectPath) {
     return false;
   }
-  return normalizePath(process.commandLine).includes(normalizePath(projectPath));
+  const argument = process.commandLine.match(
+    /(?:^|\s)-projectpath\s+(?:"([^"]+)"|'([^']+)'|(.+?)(?=\s+-\w|$))/i,
+  );
+  const actual = argument?.[1] ?? argument?.[2] ?? argument?.[3]?.trim();
+  return actual !== undefined && normalizePath(actual) === normalizePath(projectPath);
 }
 
 export function offscreenEditorsForProject(
@@ -158,7 +174,7 @@ export function withDesktopNode(
   params: Record<string, unknown>,
   nodeId: string,
 ): Record<string, unknown> {
-  const host = { host: "node", node: nodeId };
+  const host = { host: "node", node: nodeId, timeoutSeconds: 35 };
   if (toolName === "exec") {
     return host;
   }
@@ -203,6 +219,15 @@ export async function decideUnityDesktop(input: {
   if (!kind) {
     return {};
   }
+  if (kind === "probe") {
+    if (input.toolName === "exec") {
+      return { params: { timeoutSeconds: 35 } };
+    }
+    const key = input.params.args ? "args" : "arguments";
+    return {
+      params: { [key]: { ...(input.params[key] as Record<string, unknown>), timeoutSeconds: 35 } },
+    };
+  }
   let snapshot: DesktopSnapshot;
   try {
     snapshot = await input.readDesktop();
@@ -219,11 +244,14 @@ export async function decideUnityDesktop(input: {
   const projectPath = projectPathFromUnityCommand(input.command);
   if (kind === "wait") {
     const reason = unityWaitBlockReason(snapshot, projectPath);
-    if (reason) return { blockReason: reason };
+    if (reason) {
+      return { blockReason: reason };
+    }
     // Replace unbounded waits with a bounded snapshot. Do not kill the Editor.
     const command = input.command.replace(/(?:^|\s)--until-ready(?=\s|$)/gi, "");
-    if (input.toolName === "exec")
+    if (input.toolName === "exec") {
       return { params: { ...input.params, command, timeoutSeconds: 35 } };
+    }
     const key = input.params.args ? "args" : "arguments";
     return {
       params: {
@@ -232,8 +260,30 @@ export async function decideUnityDesktop(input: {
       },
     };
   }
-  if (kind !== "launch" || onDesktop) {
+  if (kind !== "launch") {
     return {};
+  }
+  if (!projectPath) {
+    return { blockReason: "Unity open requires the assigned absolute project path." };
+  }
+  if (
+    snapshot.processes.some(
+      (editor) =>
+        editor.sessionId === snapshot.consoleSessionId && holdsProject(editor, projectPath),
+    )
+  ) {
+    return {
+      blockReason: `Unity Editor is already running for ${projectPath}; check its Pipeline status and dialogs instead of opening another instance.`,
+    };
+  }
+  if (onDesktop) {
+    if (input.toolName === "exec") {
+      return { params: { timeoutSeconds: 35 } };
+    }
+    const key = input.params.args ? "args" : "arguments";
+    return {
+      params: { [key]: { ...(input.params[key] as Record<string, unknown>), timeoutSeconds: 35 } },
+    };
   }
   try {
     await input.stopOffscreen(

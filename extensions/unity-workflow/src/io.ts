@@ -131,7 +131,7 @@ export async function projectForSession(
   return index[sessionKey];
 }
 
-async function readIndex(): Promise<Record<string, string>> {
+export async function readIndex(): Promise<Record<string, string>> {
   try {
     return JSON.parse(await readFile(INDEX_PATH, "utf8")) as Record<string, string>;
   } catch {

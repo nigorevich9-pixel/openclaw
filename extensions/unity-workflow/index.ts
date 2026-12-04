@@ -2,7 +2,11 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { readUnityDesktop, stopUnityProcesses } from "./src/desktop-win.js";
-import { decideUnityDesktop, unityWaitExhaustedNote } from "./src/desktop.js";
+import {
+  decideUnityDesktop,
+  isUnityReadinessProbe,
+  unityWaitExhaustedNote,
+} from "./src/desktop.js";
 import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
 import {
   bindSession,
@@ -47,6 +51,7 @@ import {
   buildWindowsTool,
   inspectTool,
 } from "./src/tools.js";
+import { registerWatchdog } from "./src/watchdog.js";
 
 const DEFAULT_EDITOR = "6000.6.7f1";
 
@@ -56,6 +61,7 @@ export default definePluginEntry({
   description:
     "Checks Unity game stages from files and CLI output, and stops repeated tool failures.",
   register(api) {
+    registerWatchdog(api);
     const editorVersion = stringValue(api.pluginConfig?.editorVersion) ?? DEFAULT_EDITOR;
     api.registerTool(workflowAdvanceTool(api, editorVersion), { name: "workflow_advance" });
     api.registerTool(createProjectTool(editorVersion), { name: "unity_create_project" });
@@ -425,10 +431,15 @@ export default definePluginEntry({
         return;
       }
       const text = `${textOf(event.result)}\n${event.error ?? ""}`;
-      if (ctx.agentId === "developer") {
+      if (
+        ctx.agentId === "developer" &&
+        !isUnityReadinessProbe(shellCommand(event.toolName, event.params) ?? "")
+      ) {
         const state = await loadState(projectPath);
-        state.developerLastActivity = new Date().toISOString();
-        await saveState(state);
+        if (state.developerSessionKey === ctx.sessionKey) {
+          state.developerLastActivity = new Date().toISOString();
+          await saveState(state);
+        }
       }
       // Only actual execution output can produce a compiler diagnostic, not file reads/writes.
       const executedShell = shellCommand(event.toolName, event.params);

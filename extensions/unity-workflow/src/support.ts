@@ -44,10 +44,10 @@ export async function wake(
   sessionKey: string | undefined,
   message: string,
   delayMs = 1000,
-): Promise<void> {
+): Promise<boolean> {
   if (!sessionKey) {
     api.logger.warn("unity-workflow could not wake a session because no session key is bound.");
-    return;
+    return false;
   }
   const agentId = sessionKey.match(/^agent:([^:]+):/)?.[1];
   try {
@@ -59,7 +59,7 @@ export async function wake(
       ...(agentId ? { agentId } : {}),
     });
     if (scheduled) {
-      return;
+      return true;
     }
   } catch (error) {
     api.logger.warn(
@@ -68,11 +68,13 @@ export async function wake(
   }
   try {
     api.runtime.system.enqueueSystemEvent(message, { sessionKey, ...(agentId ? { agentId } : {}) });
+    return true;
   } catch (error) {
     api.logger.warn(
       `unity-workflow wake failed: ${error instanceof Error ? error.message : "unknown"}`,
     );
   }
+  return false;
 }
 
 export async function unity(projectPath: string, args: string[], timeoutMs: number) {

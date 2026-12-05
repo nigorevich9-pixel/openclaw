@@ -443,6 +443,13 @@ export function advance(
   request: AdvanceRequest,
   facts: AdvanceFacts,
 ): { ok: boolean; state: WorkflowState; reason: string; wake?: "developer" | "qa" | "manager" } {
+  if (facts.editorVersion !== facts.expectedEditorVersion) {
+    return {
+      ok: false,
+      state,
+      reason: `UNITY_VERSION_MISMATCH: Editor version is ${facts.editorVersion ?? "missing"}, expected ${facts.expectedEditorVersion}.`,
+    };
+  }
   if (request.stage === "EDITOR_VERIFIED" && request.passed === false) {
     if (!request.defect?.trim() || !facts.screenshotExists || !facts.sceneExists) {
       return {
@@ -527,9 +534,6 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
     case "PROJECT_READY":
       if (!facts.gitOk) {
         return "git rev-parse failed. Initialize a local repository before PROJECT_READY.";
-      }
-      if (facts.editorVersion !== facts.expectedEditorVersion) {
-        return `Editor version is ${facts.editorVersion ?? "missing"}, expected ${facts.expectedEditorVersion}.`;
       }
       return null;
     case "IMPLEMENTED":

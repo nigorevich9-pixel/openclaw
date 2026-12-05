@@ -20,7 +20,8 @@
     "properties": {
       "editorVersion": {
         "type": "string",
-        "description": "Editor version required at PROJECT_READY. Defaults to 6000.6.7f1."
+        "const": "6000.6.7f1",
+        "description": "Fixed studio Unity version; not overridable."
       }
     }
   }

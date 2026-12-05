@@ -3,6 +3,7 @@ import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
 import { qaRejection } from "./developer-recovery.js";
+import { PINNED_EDITOR, editorVersionError, projectVersionError } from "./editor-version.js";
 import {
   hasVisualCriteria,
   interactionRequirements,
@@ -45,6 +46,10 @@ import {
   unity,
   wakeFor,
 } from "./support.js";
+
+function versionFailure(reason: string | undefined) {
+  return jsonResult({ ok: false, errorCode: "UNITY_VERSION_MISMATCH", reason });
+}
 
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
 
@@ -101,6 +106,8 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
       if (!underProjects(projectPath)) {
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
+      const versionProblem = await projectVersionError(projectPath);
+      if (versionProblem) return versionFailure(versionProblem);
       const requestedStage = stringValue(params.stage);
       const failed =
         requestedStage === "QA_FAILED" ||
@@ -283,17 +290,16 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
   };
 }
 
-export function createProjectTool(editorVersion: string) {
+export function createProjectTool() {
   return {
     name: "unity_create_project",
     label: "Create Unity project",
     description:
-      "Create a local Unity project. outputDir is the parent directory, normally D:\\Projects, never an existing Unity project. The command uses --no-cloud and does not delete an existing folder. A valid existing project is returned unchanged. Never pre-create the product folder; write criteria in the external workflow documentation directory.",
+      "Create a local Unity project. outputDir is the parent directory, normally D:\\Projects, never an existing Unity project. The command uses --no-cloud and does not delete an existing folder. Unity is pinned to 6000.6.7f1. An existing project is returned unchanged only if its version matches. Never pre-create the product folder; write criteria in the external workflow documentation directory.",
     parameters: Type.Object(
       {
         name: Type.String(),
         outputDir: Type.String(),
-        editorVersion: Type.Optional(Type.String()),
       },
       { additionalProperties: false },
     ),
@@ -306,7 +312,10 @@ export function createProjectTool(editorVersion: string) {
           reason: "name must be a single folder name and outputDir must be the parent directory.",
         });
       }
-      const version = stringValue(params.editorVersion) ?? editorVersion;
+      const version = PINNED_EDITOR;
+      if (params.editorVersion !== undefined && params.editorVersion !== version) {
+        return versionFailure(editorVersionError(stringValue(params.editorVersion)));
+      }
       const projectPath = path.join(path.resolve(outputDir), name);
       if (!underProjects(projectPath)) {
         return jsonResult({ ok: false, reason: "outputDir must stay under D:\\Projects." });
@@ -321,6 +330,9 @@ export function createProjectTool(editorVersion: string) {
       if (await fileExists(projectPath)) {
         // Unity CLI creates the directory itself; a user-created empty target is safe to reuse.
         const existingVersion = await readEditorVersion(projectPath);
+        if (existingVersion && existingVersion !== version) {
+          return versionFailure(editorVersionError(existingVersion));
+        }
         if (
           existingVersion &&
           (await fileExists(path.join(projectPath, "Packages", "manifest.json")))
@@ -351,10 +363,6 @@ export function createProjectTool(editorVersion: string) {
           "2d",
           "--editor-version",
           version,
-          "--install-editor",
-          "--module",
-          "Desktop",
-          "--accept-eula",
           "--no-cloud",
           "--format",
           "json",
@@ -364,6 +372,8 @@ export function createProjectTool(editorVersion: string) {
       if (created.code !== 0 || !(await fileExists(projectPath))) {
         return jsonResult({ ok: false, reason: trim(`${created.stdout}\n${created.stderr}`) });
       }
+      const versionProblem = await projectVersionError(projectPath);
+      if (versionProblem) return versionFailure(versionProblem);
       if (!(await gitOk(projectPath))) {
         await runCommand("git", ["-C", projectPath, "init", "-b", "main"], 20_000);
       }
@@ -392,6 +402,8 @@ export function executeScriptTool() {
       if (!underProjects(projectPath)) {
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
+      const versionProblem = await projectVersionError(projectPath);
+      if (versionProblem) return versionFailure(versionProblem);
       const code = stringValue(params.code);
       if (!code) {
         return jsonResult({ ok: false, reason: "code is required" });
@@ -441,6 +453,8 @@ export function buildWindowsTool() {
       Object.assign(state, interactionRequirements(criteria), {
         visualRequired: hasVisualCriteria(criteria),
       });
+      const versionProblem = await projectVersionError(projectPath);
+      if (versionProblem) return versionFailure(versionProblem);
       const compileStatus = await unity(projectPath, ["script", "recompile_status"], 30_000);
       const compile = parseCompile(`${compileStatus.stdout}\n${compileStatus.stderr}`);
       if (compileStatus.code !== 0 || compile.failed) {

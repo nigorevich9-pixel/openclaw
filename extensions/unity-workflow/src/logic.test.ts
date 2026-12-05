@@ -355,3 +355,15 @@ test("a static visual build requires the checked scene and screenshot from this 
   assert.equal(failed.state.editorVerified, false);
   assert.match(failed.state.lastVisualObservation ?? "", /Missing title/);
 });
+
+test("wrong editor version cannot advance compilation or project readiness", () => {
+  for (const stage of ["PROJECT_READY", "COMPILED"] as const) {
+    const result = advance(
+      emptyState("D:/Projects/Game"),
+      { stage },
+      facts({ editorVersion: "2023.2.15f1" }),
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /UNITY_VERSION_MISMATCH/);
+  }
+});

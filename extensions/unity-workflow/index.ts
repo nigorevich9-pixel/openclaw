@@ -13,6 +13,11 @@ import {
   terminalDeveloper,
   terminalQa,
 } from "./src/developer-recovery.js";
+import {
+  PINNED_EDITOR,
+  explicitEditorVersionError,
+  projectVersionError,
+} from "./src/editor-version.js";
 import { hasVisualCriteria } from "./src/evidence.js";
 import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
 import {
@@ -62,8 +67,6 @@ import {
 } from "./src/tools.js";
 import { managerWaitNudge, registerWatchdog } from "./src/watchdog.js";
 
-const DEFAULT_EDITOR = "6000.6.7f1";
-
 export default definePluginEntry({
   id: "unity-workflow",
   name: "Unity Workflow",
@@ -71,9 +74,8 @@ export default definePluginEntry({
     "Checks Unity game stages from files and CLI output, and stops repeated tool failures.",
   register(api) {
     registerWatchdog(api);
-    const editorVersion = stringValue(api.pluginConfig?.editorVersion) ?? DEFAULT_EDITOR;
-    api.registerTool(workflowAdvanceTool(api, editorVersion), { name: "workflow_advance" });
-    api.registerTool(createProjectTool(editorVersion), { name: "unity_create_project" });
+    api.registerTool(workflowAdvanceTool(api, PINNED_EDITOR), { name: "workflow_advance" });
+    api.registerTool(createProjectTool(), { name: "unity_create_project" });
     api.registerTool(executeScriptTool(), { name: "unity_execute_script" });
     api.registerTool(buildWindowsTool(), { name: "unity_build_windows" });
     api.registerTool(inspectTool(), { name: "workflow_inspect" });
@@ -283,9 +285,21 @@ export default definePluginEntry({
         const command = commandOf(event.toolName, event.params);
         const shell = shellCommand(event.toolName, event.params);
         if (shell) {
-          const immediate = immediateBlockReason(shell);
+          const immediate = immediateBlockReason(shell) ?? explicitEditorVersionError(shell);
           if (immediate) {
             return { block: true, blockReason: immediate };
+          }
+        }
+        if (shell && /\bunity(?:\.exe)?\b.*(?:projects\s+open|command|projectPath)/i.test(shell)) {
+          const target = await resolveProject(
+            event.toolName,
+            event.params,
+            command,
+            ctx.sessionKey,
+          );
+          if (target && (await canPersist(target))) {
+            const reason = await projectVersionError(target);
+            if (reason) return { block: true, blockReason: reason };
           }
         }
         let desktopParams: Record<string, unknown> | undefined;

@@ -405,14 +405,6 @@ export async function collectFacts(input: {
   };
 }
 
-export function projectPathFromText(text: string): string | undefined {
-  const match = text.match(/[A-Za-z]:\\(?:[^\\\s"]+\\)*[^\\\s"]+/);
-  if (!match) {
-    return undefined;
-  }
-  return path.normalize(match[0].replace(/[),.;]+$/, ""));
-}
-
 export function roleForAgent(
   agentId: string | undefined,
 ): "manager" | "developer" | "qa" | undefined {

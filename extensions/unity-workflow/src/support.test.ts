@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  criteriaProductRoot,
   isDeferredToolResult,
   jsonResult,
   parseCompile,
@@ -89,5 +90,29 @@ test("pins the requested Unity product before project creation instead of derivi
       currentUserMessage: "Unity project D:\\Projects\\new",
     }),
     "D:\\Projects\\new",
+  );
+});
+
+test("asset paths cannot bind a Unity session; the chosen criteria folder binds the pending product", () => {
+  if (process.platform !== "win32") return;
+  const assets = "D:/Projects/assets";
+  const game = "D:/Projects/Night Roadmap";
+  assert.equal(requestedUnityRoot({ prompt: "Unity assets at `" + assets + "`." }), undefined);
+  assert.equal(
+    requestedUnityRoot({ prompt: 'Unity assetsDir: D:/Projects/art. productRoot: "' + game + '"' }),
+    "D:\\Projects\\Night Roadmap",
+  );
+  assert.equal(
+    criteriaProductRoot("dispatch_action", {
+      id: "write",
+      args: { file_path: "D:/Projects/.unity-workflows/Night Roadmap/ACCEPTANCE_CRITERIA.md" },
+    }),
+    "D:\\Projects\\Night Roadmap",
+  );
+  assert.equal(
+    criteriaProductRoot("write", {
+      path: "D:/Projects/.unity-workflows/assets/ACCEPTANCE_CRITERIA.md",
+    }),
+    undefined,
   );
 });

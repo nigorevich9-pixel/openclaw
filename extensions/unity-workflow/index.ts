@@ -57,6 +57,7 @@ import {
   parseCompile,
   prepareSpawnTask,
   resolveProject,
+  criteriaProductRoot,
   requestedUnityRoot,
   shellCommand,
   spawnOf,
@@ -297,8 +298,12 @@ export default definePluginEntry({
     const managerWaitNotified = new Map<string, string>();
     api.on("before_tool_call", async (event, ctx) => {
       try {
-        const assigned = await projectForSession(ctx.sessionKey);
+        let assigned = await projectForSession(ctx.sessionKey);
         if (ctx.agentId === "main") {
+          if (!assigned && ctx.sessionKey) {
+            assigned = criteriaProductRoot(event.toolName, event.params);
+            if (assigned) await bindSession(ctx.sessionKey, assigned, "manager");
+          }
           const managerState = assigned ? await loadState(assigned) : undefined;
           const reason =
             managerBlockReason(event.toolName, event.params, managerState) ??

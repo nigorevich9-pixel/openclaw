@@ -60,6 +60,9 @@ export function managerBlockReason(
         )
       )
         return;
+      if (path.basename(normalized) === "acceptance_criteria.md") {
+        return `Assigned product is ${state.projectPath}. Write ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} before spawning Developer.`;
+      }
       if (approvedBuildReceipt(state)) {
         const kb = path.resolve("D:/Projects/unity-game-studio/knowledge-base").toLowerCase();
         if (normalized.startsWith(kb + path.sep) && normalized.endsWith(".md")) return;

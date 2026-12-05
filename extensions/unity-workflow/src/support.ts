@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { failureHint, normalizeAssetPath, observeFailure } from "./failure-policy.js";
-import { fileExists, fileMtime, projectForSession, projectPathFromText, runCommand } from "./io.js";
+import { fileExists, fileMtime, projectForSession, runCommand } from "./io.js";
 import {
   LOOP_LIMIT,
   workflowNextAction,
@@ -85,29 +85,67 @@ export async function unity(projectPath: string, args: string[], timeoutMs: numb
   );
 }
 
-// Only a direct child of D:/Projects in an explicit Unity assignment is a pending product root.
-// Do not create workflow files before the CLI has initialized that root.
+function productRoot(candidate: string): string | undefined {
+  const root = path.resolve(candidate);
+  const name = path.basename(root);
+  if (
+    path.dirname(root).toLowerCase() !== PROJECTS_ROOT.toLowerCase() ||
+    /[<>:"|?*`]/.test(name) ||
+    /[. ]$/.test(name) ||
+    ["assets", "unity-game-studio", "openclaw", ".unity-workflows"].includes(name.toLowerCase())
+  ) {
+    return undefined;
+  }
+  return root;
+}
+
+function assignmentRoot(message: string): string | undefined {
+  const pathToken = /"([a-z]:[\\/][^"\r\n]+)"|`([a-z]:[\\/][^`\r\n]+)`|([a-z]:[\\/][^\s"`<>|]+)/gi;
+  const explicit = /(?:["']?productRoot["']?|assigned product root)\s*[:=]\s*/i.exec(message);
+  const source = explicit ? message.slice(explicit.index + explicit[0].length) : message;
+  const candidates = new Set<string>();
+  for (const match of source.matchAll(pathToken)) {
+    if (explicit && match.index !== 0) return undefined;
+    const context =
+      source
+        .slice(0, match.index)
+        .split(/[\n.;]/)
+        .at(-1) ?? "";
+    const value = match[1] ?? match[2] ?? match[3]!.replace(/[),.;]+$/, "");
+    const root = productRoot(value);
+    if (explicit) return root;
+    if (root && !/(?:\bassets(?:Dir)?\b|ассет[а-яё]*)[^:\\/]{0,40}:?\s*$/iu.test(context)) {
+      candidates.add(root);
+    }
+  }
+  return candidates.size === 1 ? [...candidates][0] : undefined;
+}
+
+export function criteriaProductRoot(
+  tool: string,
+  params: Record<string, unknown>,
+): string | undefined {
+  const action = tool === "dispatch_action" ? stringValue(params.id)?.split(/[:/]/).at(-1) : tool;
+  if (action !== "write") return undefined;
+  const file = stringValue(
+    params.path ?? params.file_path ?? nested(params, "path") ?? nested(params, "file_path"),
+  );
+  if (!file || !path.isAbsolute(file)) return undefined;
+  const dir = path.dirname(path.resolve(file));
+  if (
+    path.basename(file).toLowerCase() !== "acceptance_criteria.md" ||
+    path.dirname(dir).toLowerCase() !== path.join(PROJECTS_ROOT, ".unity-workflows").toLowerCase()
+  )
+    return undefined;
+  return productRoot(path.join(PROJECTS_ROOT, path.basename(dir)));
+}
+
 export function requestedUnityRoot(event: {
   prompt: string;
   currentUserMessage?: string;
 }): string | undefined {
-  // The embedded runtime supplies prompt/messages; currentUserMessage is optional.
   const message = event.currentUserMessage ?? event.prompt;
-  if (!/\bunity\b|юнити/i.test(message)) {
-    return undefined;
-  }
-  const root = projectPathFromText(message);
-  if (!root || path.dirname(path.resolve(root)).toLowerCase() !== PROJECTS_ROOT.toLowerCase()) {
-    return undefined;
-  }
-  if (
-    ["assets", "unity-game-studio", "openclaw", ".unity-workflows"].includes(
-      path.basename(root).toLowerCase(),
-    )
-  ) {
-    return undefined;
-  }
-  return path.resolve(root);
+  return /\bunity\b|юнити/i.test(message) ? assignmentRoot(message) : undefined;
 }
 
 export async function resolveProject(
@@ -143,7 +181,7 @@ export async function resolveProject(
     if (enclosing) return enclosing;
   }
   if (spawned?.task) {
-    const found = projectPathFromText(spawned.task);
+    const found = assignmentRoot(spawned.task);
     if (found && (await canPersist(found))) return found;
     if (bound) return bound;
   }

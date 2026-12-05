@@ -216,14 +216,40 @@ export async function gitDirty(projectPath: string): Promise<boolean> {
   return result.code !== 0 || result.stdout.trim().length > 0;
 }
 
+export async function sameUnitySource(
+  projectPath: string,
+  before: string,
+  after: string,
+): Promise<boolean> {
+  const result = await runCommand(
+    "git",
+    [
+      "-C",
+      projectPath,
+      "diff",
+      "--quiet",
+      before,
+      after,
+      "--",
+      "Assets",
+      "Packages",
+      "ProjectSettings",
+    ],
+    15_000,
+  );
+  return result.code === 0;
+}
+
 export async function commitTimeMs(projectPath: string): Promise<number | undefined> {
   const result = await runCommand(
     "git",
-    ["-C", projectPath, "show", "-s", "--format=%ct", "HEAD"],
+    ["-C", projectPath, "log", "-1", "--format=%ct", "--", "Assets", "Packages", "ProjectSettings"],
     15_000,
   );
   const seconds = Number(result.stdout.trim());
-  return Number.isFinite(seconds) ? seconds * 1000 : undefined;
+  return result.code === 0 && result.stdout.trim() && Number.isFinite(seconds)
+    ? seconds * 1000
+    : undefined;
 }
 
 export async function findOnClickInvoke(projectPath: string): Promise<boolean> {

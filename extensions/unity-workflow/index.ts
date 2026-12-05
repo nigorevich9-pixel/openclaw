@@ -11,6 +11,7 @@ import {
   developerRecoveryContext,
   reconcileChildList,
   terminalDeveloper,
+  terminalQa,
 } from "./src/developer-recovery.js";
 import { hasVisualCriteria } from "./src/evidence.js";
 import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
@@ -128,9 +129,7 @@ export default definePluginEntry({
         state.qaSessionKey === event.targetSessionKey &&
         (!event.runId || !state.qaRunId || event.runId === state.qaRunId)
       ) {
-        state.qaRunId = undefined;
-        state.qaSessionKey = undefined;
-        await saveState(state);
+        await saveState(terminalQa(state));
       }
     });
 
@@ -369,7 +368,7 @@ export default definePluginEntry({
                 Object.assign(
                   stateForSpawn,
                   role === "qa"
-                    ? { qaSessionKey: undefined, qaRunId: undefined }
+                    ? terminalQa(stateForSpawn)
                     : terminalDeveloper(stateForSpawn, key, entry.status),
                 );
                 await saveState(stateForSpawn);
@@ -377,6 +376,30 @@ export default definePluginEntry({
             } catch {
               /* unknown status: keep binding and ask manager to inspect */
             }
+          }
+          if (
+            stateForSpawn?.stage === "BLOCKED" &&
+            (stateForSpawn.qaInfrastructureFailures ?? 0) >= 5
+          ) {
+            return { block: true, blockReason: stateForSpawn.blockedReason };
+          }
+          if (spawn.agentId === "qa" && !stateForSpawn?.buildVerified) {
+            return {
+              block: true,
+              blockReason:
+                "BUILD_NOT_VERIFIED: Developer must register a verified build before independent QA.",
+            };
+          }
+          if (
+            spawn.agentId === "developer" &&
+            stateForSpawn?.buildVerified &&
+            !stateForSpawn.qaFailed
+          ) {
+            return {
+              block: true,
+              blockReason:
+                "Verified build exists; QA infrastructure failure is not a game defect. Do not rebuild. Resolve QA tooling or report BLOCKED.",
+            };
           }
           const reason = spawnBlockReason(
             spawn.agentId,
@@ -435,7 +458,7 @@ export default definePluginEntry({
                 spawn.agentId === "developer" ? developerRecipes("build") : "",
                 spawn.agentId === "developer"
                   ? "At each visual check record workflow_advance EDITOR_VERIFIED with scenePath and screenshotPath. For an incomplete frame send passed=false and defect immediately. On success describe every visible criterion in visualEvidence."
-                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Launch with -OutDir <project>/Logs/QA. After the splash or a failed capture use -Action capture -ManifestPath on the same node, then inspect the returned frame.",
+                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
                 "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
                 spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
                 recoveryHistory

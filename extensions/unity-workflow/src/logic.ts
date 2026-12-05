@@ -52,6 +52,10 @@ export type WorkflowState = {
   lastVisualObservation?: string;
   lastEditorFrame?: string;
   qaRunId?: string;
+  qaInfrastructureFailures?: number;
+  qaRejectionCode?: string;
+  qaRejectionCount?: number;
+  qaFrame?: string;
   interactiveRequired?: boolean;
   scoreRequired?: boolean;
   editorVerifiedHead?: string;
@@ -483,6 +487,8 @@ export function advance(
       buildVerified: false,
       qaVerified: false,
       qaFailed: true,
+      qaFrame: undefined,
+      qaInfrastructureFailures: 0,
       recoveryPending: false,
       exeSha256: undefined,
       buildId: undefined,
@@ -666,6 +672,10 @@ function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFact
   }
   if (request.stage === "BUILD_VERIFIED") {
     next.buildVerified = true;
+    next.qaInfrastructureFailures = 0;
+    next.qaRejectionCode = undefined;
+    next.qaRejectionCount = 0;
+    next.qaFrame = undefined;
     next.commitSha = facts.headSha;
     next.recoveryPending = false;
     next.buildId = facts.buildId;
@@ -674,6 +684,10 @@ function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFact
   }
   if (request.stage === "QA_PASSED") {
     next.qaVerified = true;
+    next.qaFrame = request.beforeScreenshot;
+    next.qaInfrastructureFailures = 0;
+    next.qaRejectionCode = undefined;
+    next.qaRejectionCount = 0;
     next.recoveryPending = false;
     next.qaFailed = false;
   }

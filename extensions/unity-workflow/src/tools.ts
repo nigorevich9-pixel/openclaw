@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rmdir, stat, writeFile } from "no
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
+import { qaRejection } from "./developer-recovery.js";
 import {
   hasVisualCriteria,
   interactionRequirements,
@@ -16,6 +17,7 @@ import {
   gitOk,
   gitHead,
   gitDirty,
+  sameUnitySource,
   sha256File,
   resolveInside,
   loadState,
@@ -147,17 +149,37 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
       if (stage === "QA_PASSED" && !stringValue(params.buildId))
         return jsonResult({ ok: false, reason: "QA verdict requires exact tested buildId." });
       if (stage === "QA_PASSED" && !failed) {
+        if (state.stage === "BLOCKED" && (state.qaInfrastructureFailures ?? 0) >= 5) {
+          return jsonResult({
+            ok: false,
+            code: "QA_INFRASTRUCTURE_BLOCKED",
+            reason: state.blockedReason,
+          });
+        }
+        const rejectQa = async (code: string, reason: string) => {
+          const next = code === "BUILD_NOT_VERIFIED" ? state : qaRejection(state, code);
+          await saveState(next);
+          return jsonResult({ ok: false, code, reason, state: publicState(next) });
+        };
+        if (!state.buildVerified || !state.exeSha256 || !state.buildPath) {
+          return rejectQa(
+            "BUILD_NOT_VERIFIED",
+            "The build is not registered (buildVerified or EXE SHA-256 missing). Developer must finish BUILD_VERIFIED on committed source; do not recapture or retry QA against this build.",
+          );
+        }
+        if (stringValue(params.buildId) !== state.buildId) {
+          return rejectQa("BUILD_ID_MISMATCH", "Use the exact verified buildId.");
+        }
         const frames = [stringValue(params.beforeScreenshot)];
         if (state.interactiveRequired || params.afterScreenshot) {
           frames.push(stringValue(params.afterScreenshot));
         }
         for (const frame of frames) {
           if (!(await playerFrameMatches(projectPath, frame, state.buildPath, state.exeSha256))) {
-            return jsonResult({
-              ok: false,
-              reason:
-                "Capture the assigned Player with Launch-WindowsGame.ps1 -OutDir <project>/Logs/QA. Use -Action capture -ManifestPath for fresh frames, inspect each image, and supply its path alongside the .capture.json file.",
-            });
+            return rejectQa(
+              "QA_FRAME_INVALID",
+              "Capture the assigned Player with Launch-WindowsGame.ps1 -OutDir <project>/Logs/QA. Use -Action capture -ManifestPath for fresh frames, inspect each image, and submit the PNG path as beforeScreenshot. Keep its adjacent .capture.json; workflow reads it automatically.",
+            );
           }
         }
       }
@@ -203,7 +225,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           scenePath: stringValue(params.scenePath),
           scriptPath: stringValue(params.scriptPath),
           screenshotPath: stringValue(params.screenshotPath),
-          beforeScreenshot: stringValue(params.beforeScreenshot),
+          beforeScreenshot: resolveInside(projectPath, stringValue(params.beforeScreenshot)),
           afterScreenshot: stringValue(params.afterScreenshot),
           scoreBefore: numberValue(params.scoreBefore),
           scoreAfter: numberValue(params.scoreAfter),
@@ -428,6 +450,13 @@ export function buildWindowsTool() {
             "Commit intended Assets, Packages and ProjectSettings before building. Then call unity_build_windows again.",
         });
       }
+      if (
+        state.editorVerifiedHead &&
+        startHead !== state.editorVerifiedHead &&
+        (await sameUnitySource(projectPath, state.editorVerifiedHead, startHead))
+      ) {
+        state.editorVerifiedHead = startHead;
+      }
       if (state.visualRequired || state.interactiveRequired) {
         const problem =
           !state.editorVerified ||
@@ -515,6 +544,10 @@ export function buildWindowsTool() {
       if (state.buildVerified) {
         state.stage = "BUILD_VERIFIED";
         state.qaFailed = false;
+        state.qaInfrastructureFailures = 0;
+        state.qaRejectionCode = undefined;
+        state.qaRejectionCount = 0;
+        state.qaFrame = undefined;
         state.commitSha = head;
         state.exeSha256 = exeHash;
         state.recoveryPending = false;
@@ -546,7 +579,7 @@ export function buildWindowsTool() {
             ? "Build did not produce a complete player with UnityPlayer.dll."
             : !status.id || !exeHash
               ? "Build identity is incomplete (buildId or EXE hash missing). Inspect the recorded output."
-              : "Build succeeded but source changed during build. Commit intended changes and rebuild.",
+              : "Build succeeded but source changed during build. Inspect git status --short -- Assets Packages ProjectSettings. Commit only intended source changes (including Unity-generated render/settings assets), reopen the saved scene, capture a fresh Game View on that HEAD, record EDITOR_VERIFIED, then rebuild once. Do not commit IDE files or evidence.",
       });
     },
   };
@@ -588,11 +621,15 @@ export function inspectTool() {
       const buildExists = Boolean(state.buildPath && (await fileExists(state.buildPath)));
       const note =
         stringValue(params.recoveryNote) ??
-        (state.recoveryPending && !buildExists && !status.code && !diff.code
-          ? `No recorded executable exists. Git status: ${status.stdout.slice(0, 1500)}. Reassign Developer to inspect the existing scene/source, fix ${state.lastError ?? "remaining acceptance criteria"}, and build without recreating the project.`
+        (state.recoveryPending && !state.buildVerified && !status.code && !diff.code
+          ? `No verified build exists. Git status: ${status.stdout.slice(0, 1500)}. Reassign Developer to inspect the existing scene/source, fix ${state.lastError ?? "missing verified build"}, and register a fresh build without recreating the project.`
           : undefined);
       if (note && !status.code && !diff.code) {
         state.recoveryPending = false;
+        if (state.stage === "BLOCKED" && (state.qaInfrastructureFailures ?? 0) >= 5) {
+          // An agent note cannot clear the infrastructure retry ceiling.
+          return jsonResult({ ok: false, reason: state.blockedReason, state: publicState(state) });
+        }
         // Explicit recovery review permits a new strategy, without marking compilation/build successful.
         if (stringValue(params.recoveryNote) && state.blockedFingerprints.length > 0) {
           state.failures = [];
@@ -626,7 +663,7 @@ export function inspectTool() {
           : state.buildVerified && buildExists
             ? "READY_FOR_QA: verify the exact recorded outputExe in its original directory; do not rebuild or move it."
             : buildExists
-              ? "Inspect scene and launch existing build before changing it; record recoveryNote."
+              ? "Existing build is unregistered. Delegate Developer to register a fresh verified build; do not spawn QA or edit game code merely to fix registration."
               : "No recorded build. Spawn Developer with only missing criteria; inspect source/scene and fresh logs before edits. For blocked operations, supply recoveryNote describing the changed strategy.",
       });
     },

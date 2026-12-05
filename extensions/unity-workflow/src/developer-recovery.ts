@@ -1,4 +1,4 @@
-import type { WorkflowState } from "./logic.js";
+import { LOOP_LIMIT, type WorkflowState } from "./logic.js";
 import { recordValue } from "./support.js";
 
 export function terminalDeveloper(
@@ -19,6 +19,37 @@ export function terminalDeveloper(
     developerRunId: undefined,
     lastChildOutcome: outcome,
     recoveryPending: !state.buildVerified,
+  };
+}
+
+export function terminalQa(state: WorkflowState): WorkflowState {
+  const count = state.qaVerified || state.qaFailed ? 0 : (state.qaInfrastructureFailures ?? 0) + 1;
+  return {
+    ...state,
+    qaSessionKey: undefined,
+    qaRunId: undefined,
+    qaInfrastructureFailures: count,
+    ...(count >= LOOP_LIMIT
+      ? {
+          blockedReason:
+            "QA infrastructure: five runs ended without a recorded verdict. Operator recovery required.",
+          previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
+          stage: "BLOCKED" as const,
+        }
+      : {}),
+  };
+}
+
+export function qaRejection(state: WorkflowState, code: string): WorkflowState {
+  const count = state.qaRejectionCode === code ? (state.qaRejectionCount ?? 0) + 1 : 1;
+  const next = { ...state, qaRejectionCode: code, qaRejectionCount: count };
+  if (count < LOOP_LIMIT) return next;
+  return {
+    ...next,
+    qaInfrastructureFailures: LOOP_LIMIT,
+    previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
+    stage: "BLOCKED",
+    blockedReason: `QA infrastructure: ${code} repeated five times. Operator recovery required.`,
   };
 }
 
@@ -78,7 +109,7 @@ export function reconcileChildList(
     const current: WorkflowState = updated ?? state;
     updated =
       role === "qa"
-        ? { ...current, qaSessionKey: undefined, qaRunId: undefined }
+        ? terminalQa(current)
         : terminalDeveloper(current, key, String(terminal.status), run);
   }
   return updated;

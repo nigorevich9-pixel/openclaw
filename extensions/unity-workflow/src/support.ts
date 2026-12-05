@@ -233,7 +233,7 @@ export async function ensureIgnore(projectPath: string): Promise<void> {
   if (!(await fileExists(file))) {
     await writeFile(
       file,
-      `${marker}\n[Ll]ibrary/\n[Tt]emp/\n[Oo]bj/\n[Bb]uild/\n[Bb]uilds/\n[Ll]ogs/\n`,
+      `${marker}\n[Ll]ibrary/\n[Tt]emp/\n[Oo]bj/\n[Bb]uild/\n[Bb]uilds/\n[Ll]ogs/\n*.csproj\n*.sln\n*.slnx\n[Ss]creenshots/\n`,
       "utf8",
     );
     return;
@@ -296,6 +296,8 @@ export function publicState(state: WorkflowState) {
     verifiedScenePath: state.verifiedScenePath ?? null,
     lastVisualObservation: state.lastVisualObservation ?? null,
     qaFailed: state.qaFailed,
+    qaFrame: state.qaFrame ?? null,
+    qaInfrastructureFailures: state.qaInfrastructureFailures ?? 0,
     failedBuild: state.failedBuild ?? null,
     buildWarning: state.buildWarning ?? null,
     developerLastProgress: state.developerLastProgress ?? null,
@@ -435,6 +437,7 @@ export function stateSummary(state: WorkflowState | undefined): string {
     state.lastError ? `Recovery hint: ${failureHint(state.lastError)}` : "",
     `failedFile: ${state.failedFile ?? "none"}`,
     `consecutiveFailures: ${state.consecutiveFailures}`,
+    `QA infrastructure runs without verdict: ${state.qaInfrastructureFailures ?? 0}/5`,
     state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
     `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
     `last meaningful progress: ${state.developerLastProgress ?? "unknown"}; milestones: ${state.developerMilestones?.join(", ") ?? "none"}`,
@@ -442,7 +445,7 @@ export function stateSummary(state: WorkflowState | undefined): string {
     state.buildWarning ?? "",
     `last child outcome: ${state.lastChildOutcome ?? "none"}`,
     state.recoveryPending
-      ? "RECOVERY: call workflow_inspect. If no build exists, reassign only missing work to Developer; if a build exists, inspect or send to QA. Manager must not implement source changes."
+      ? "RECOVERY: call workflow_inspect. If buildVerified is false, reassign only missing build registration work to Developer; if verified, send to QA. Manager must not implement source changes."
       : "",
     "Record EDITOR_VERIFIED for static visual and interactive builds. Verify only requested criteria.",
     "A missing exe means the build did not succeed. Never return NO_REPLY while the assigned task is unfinished and no child is active. Final report must copy the exact state buildPath, buildId, commitSha and exeSha256 after QA_PASSED.",

@@ -25,11 +25,11 @@ test("automatic knowledge retrieval prioritizes specific runtime causes and hand
 test("developer receives phase recipes without an error trigger", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "unity-phase-"));
   mkdirSync(path.join(root, "recipes"));
-  for (const name of ["2D-RENDERING-BLOCKS", "COUNTER-AND-TEXT", "SCENE-SAVE-AND-BUILD"]) {
+  for (const name of ["WORLD-SPRITE-RENDERING", "STATIC-UI-TEXT", "WINDOWS-BUILD"]) {
     writeFileSync(path.join(root, "recipes", name + ".md"), name);
   }
-  assert.match(developerRecipes("implementation", root), /COUNTER-AND-TEXT/);
-  assert.match(developerRecipes("build", root), /SCENE-SAVE-AND-BUILD/);
+  assert.match(developerRecipes("implementation", root), /STATIC-UI-TEXT/);
+  assert.match(developerRecipes("build", root), /WINDOWS-BUILD/);
 });
 
 test("build recovery points to the build recipe without reinjecting implementation articles", () => {
@@ -38,8 +38,21 @@ test("build recovery points to the build recipe without reinjecting implementati
   >[0];
   const result = developerRecipePointers(state, true);
   assert.match(result, /unity_build_windows/);
-  assert.match(result, /SCENE-SAVE-AND-BUILD/);
-  assert.doesNotMatch(result, /2D-RENDERING-BLOCKS|COUNTER-AND-TEXT/);
+  assert.match(result, /WINDOWS-BUILD/);
+  assert.doesNotMatch(result, /WORLD-SPRITE-RENDERING|STATIC-UI-TEXT/);
   assert.ok(result.length < 1000);
-  assert.match(developerRecipePointers(undefined, true), /2D-RENDERING-BLOCKS/);
+  assert.match(developerRecipePointers(undefined, true), /WORLD-SPRITE-RENDERING/);
+});
+
+test("automatic error excerpts are bounded and point to the complete article", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "unity-kb-bounded-"));
+  mkdirSync(path.join(root, "errors"));
+  writeFileSync(
+    path.join(root, "errors/COMPILER_ERRORS.md"),
+    "Compiler fix.\n\n" + "Detailed notes. ".repeat(500),
+  );
+  const result = knowledgeAdvice("CS0136", root);
+  assert.match(result, /Compiler fix/);
+  assert.match(result, /Read remaining details/);
+  assert.ok(result.length < 2200);
 });

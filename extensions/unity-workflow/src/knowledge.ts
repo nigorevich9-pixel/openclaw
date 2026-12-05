@@ -33,7 +33,7 @@ const rules: Array<[RegExp, string]> = [
     "errors/INPUT_NOT_WORKING.md",
   ],
   [/SAVE_SCENE_DIALOG|SaveScene|changes.*lost/i, "errors/EDITOR_RUNTIME_AND_SCENE_PERSISTENCE.md"],
-  [/BUILD_FAILED|BUILD_UNKNOWN/i, "recipes/SCENE-SAVE-AND-BUILD.md"],
+  [/BUILD_FAILED|BUILD_UNKNOWN/i, "recipes/WINDOWS-BUILD.md"],
 ];
 
 export function knowledgeAdvice(symptom: string, root = UNITY_KB): string {
@@ -47,8 +47,8 @@ export function knowledgeAdvice(symptom: string, root = UNITY_KB): string {
 export function developerRecipes(phase: "implementation" | "build", root = UNITY_KB): string {
   return articleExcerpts(
     phase === "build"
-      ? ["recipes/SCENE-SAVE-AND-BUILD.md"]
-      : ["recipes/2D-RENDERING-BLOCKS.md", "recipes/COUNTER-AND-TEXT.md"],
+      ? ["recipes/WINDOWS-BUILD.md"]
+      : ["recipes/WORLD-SPRITE-RENDERING.md", "recipes/STATIC-UI-TEXT.md"],
     root,
   );
 }
@@ -57,8 +57,10 @@ export function developerRecipes(phase: "implementation" | "build", root = UNITY
 export function developerRecipePointers(state: WorkflowState | undefined, visual: boolean): string {
   const buildOnly = Boolean(state?.editorVerified && !state.qaFailed && !state.buildVerified);
   const recipes = [
-    ...(visual && !buildOnly ? ["2D-RENDERING-BLOCKS.md", "COUNTER-AND-TEXT.md"] : []),
-    "SCENE-SAVE-AND-BUILD.md",
+    ...(visual && !buildOnly
+      ? ["WORLD-SPRITE-RENDERING.md", "CANVAS-IMAGE.md", "STATIC-UI-TEXT.md"]
+      : []),
+    "WINDOWS-BUILD.md",
   ];
   return [
     buildOnly
@@ -72,7 +74,14 @@ function articleExcerpts(files: string[], root: string): string {
   const hits = files.flatMap((relative) => {
     try {
       const article = readFileSync(path.join(root, relative), "utf8");
-      return [`Source: ${relative}\n${article.slice(0, 3600)}`];
+      const limit = 1800;
+      const excerpt =
+        article.length <= limit
+          ? article
+          : article.slice(0, limit).split("\n\n").slice(0, -1).join("\n\n");
+      return [
+        `Source: ${relative}\n${excerpt || article.slice(0, limit)}${article.length > limit ? `\nRead remaining details in ${path.join(root, relative)} if needed.` : ""}`,
+      ];
     } catch {
       return [];
     }

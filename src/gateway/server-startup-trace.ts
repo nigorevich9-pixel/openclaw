@@ -1,4 +1,5 @@
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
+import { beginGatewayStartupProgress, finishGatewayStartupProgress } from "../cli/startup-progress.js";
 import {
   consumeGatewayBootstrapSteps,
   formatGatewayStartupMemoryUsage,
@@ -244,6 +245,7 @@ export function createGatewayStartupTrace(
       emitEventLoopTimelineSample(name, eventLoopSample);
       last = now;
       if (name === "ready") {
+        finishGatewayStartupProgress();
         close();
       }
     },
@@ -299,6 +301,7 @@ export function createGatewayStartupTrace(
         attributes: name === mappedName ? undefined : { traceName: name },
       };
       emitDiagnosticsTimelineEvent({ ...span, type: "span.start" }, timelineOptions());
+      const finishProgress = closed ? () => {} : beginGatewayStartupProgress(name);
       let outcome: "success" | "failure" = "success";
       try {
         const result = await withDiagnosticPhase(mappedName, run, { traceName: name });
@@ -330,6 +333,7 @@ export function createGatewayStartupTrace(
         );
         throw error;
       } finally {
+        finishProgress(outcome === "success");
         const now = performance.now();
         const eventLoopSample = takeEventLoopSample();
         emit(

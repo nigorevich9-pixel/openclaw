@@ -34,6 +34,7 @@ export function managerBlockReason(
     [
       "read",
       "workflow_inspect",
+      "workflow_recover",
       "sessions_spawn",
       "sessions_list",
       "sessions_history",

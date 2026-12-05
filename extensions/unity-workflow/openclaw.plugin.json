@@ -11,7 +11,8 @@
       "unity_create_project",
       "unity_execute_script",
       "unity_build_windows",
-      "workflow_inspect"
+      "workflow_inspect",
+      "workflow_recover"
     ]
   },
   "configSchema": {

@@ -1,4 +1,9 @@
-import { workflowNextAction, workflowNextInstruction, type WorkflowState } from "./logic.js";
+import {
+  canManagerRecover,
+  workflowNextAction,
+  workflowNextInstruction,
+  type WorkflowState,
+} from "./logic.js";
 import { recordValue } from "./support.js";
 
 /** Retry the acknowledgement-only Developer turn once, before the runtime closes it. */
@@ -53,7 +58,7 @@ export function finalizationDecision(
   supportsPresentation: boolean,
 ) {
   const next = workflowNextAction(state);
-  if (next === "WAIT_FOR_CHILD" || next === "BLOCKED") {
+  if (next === "WAIT_FOR_CHILD" || (next === "BLOCKED" && !canManagerRecover(state))) {
     return;
   }
   if (!state.qaVerified) {
@@ -102,7 +107,11 @@ export function recoveryInstruction(
   candidate: string,
   _success: boolean,
 ): string | undefined {
-  if (state.stage === "BLOCKED" || state.developerSessionKey || state.qaSessionKey) {
+  if (
+    (state.stage === "BLOCKED" && !canManagerRecover(state)) ||
+    state.developerSessionKey ||
+    state.qaSessionKey
+  ) {
     return undefined;
   }
   const receipt = approvedBuildReceipt(state);
@@ -126,7 +135,7 @@ export function blockUnresolvedManager(state: WorkflowState): WorkflowState {
     ...state,
     previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
     stage: "BLOCKED",
-    blockedReason: `Manager did not perform ${workflowNextAction(state)} after bounded recovery; no child is active. Operator recovery required.`,
+    blockedReason: `Manager did not perform ${workflowNextAction(state)} after bounded recovery; no child is active. Manager recovery review required.`,
     updatedAt: new Date().toISOString(),
   };
 }

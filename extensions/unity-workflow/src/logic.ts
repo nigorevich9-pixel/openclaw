@@ -14,6 +14,7 @@ export type Stage = (typeof STAGES)[number];
 
 export const LOOP_LIMIT = 5;
 export const DEVELOPER_NO_PROGRESS_LIMIT = 3;
+export const MANAGER_UNBLOCK_LIMIT = 3;
 
 export type FailureRecord = {
   fingerprint: string;
@@ -73,6 +74,10 @@ export type WorkflowState = {
   lastChildOutcome?: string;
   lastDeveloperWorkOutcome?: "INCOMPLETE" | "BUILD_VERIFIED";
   developerIncompleteRuns?: number;
+  managerRecovery?: {
+    checkpoint: Stage | "NEW";
+    attempts: { failureKind: string; diagnosis: string; strategy: string }[];
+  };
   editorVerified?: boolean;
   qaSessionKey?: string;
   updatedAt: string;
@@ -98,6 +103,18 @@ export function workflowNextAction(state: WorkflowState) {
   return "SPAWN_DEVELOPER";
 }
 
+export function canManagerRecover(state: WorkflowState): boolean {
+  return Boolean(
+    state.stage === "BLOCKED" &&
+    state.blockedReason &&
+    !state.developerSessionKey &&
+    !state.qaSessionKey &&
+    !state.qaVerified &&
+    (state.managerRecovery?.checkpoint !== (state.previousStage ?? "NEW") ||
+      state.managerRecovery.attempts.length < MANAGER_UNBLOCK_LIMIT),
+  );
+}
+
 export function workflowNextInstruction(state: WorkflowState): string {
   const inspect = `dispatch_action ${JSON.stringify({ id: "workflow_inspect", args: { projectPath: state.projectPath } })}`;
   const developer = `dispatch_action ${JSON.stringify({ id: "sessions_spawn", args: { agentId: "developer", mode: "run", task: `Inspect existing work in ${state.projectPath}; initialize this exact root only if absent. Complete missing acceptance criteria, verify the actual saved scene and register the verified build; never recreate existing work.` } })}`;
@@ -105,7 +122,7 @@ export function workflowNextInstruction(state: WorkflowState): string {
     case "WAIT_FOR_CHILD":
       return "A child is active. Use sessions_yield or the child completion event; never busy-poll.";
     case "BLOCKED":
-      return state.blockedReason ?? "Workflow is blocked; inspect and report the concrete blocker.";
+      return `${state.blockedReason ?? "Workflow is blocked."} ${canManagerRecover(state) ? `Manager: inspect prior runs and RECOVERY_HISTORY.md, then call workflow_recover for ${state.projectPath} with failureKind, factual diagnosis and a genuinely changed strategy. Follow its next instruction; do not mark unverified work successful.` : "No safe automatic recovery is available; report the concrete blocker."}`;
     case "REPORT_SUCCESS":
       return "Report only the exact QA-approved build receipt.";
     case "SPAWN_QA":

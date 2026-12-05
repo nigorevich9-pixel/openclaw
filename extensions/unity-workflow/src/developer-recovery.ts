@@ -29,7 +29,7 @@ export function terminalDeveloper(
       ? {
           previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
           stage: "BLOCKED" as const,
-          blockedReason: `Developer ended ${incompleteRuns} consecutive runs without a verified milestone or build. Operator recovery required.`,
+          blockedReason: `Developer ended ${incompleteRuns} consecutive runs without a verified milestone or build. Manager recovery review required.`,
         }
       : {}),
   };
@@ -63,7 +63,7 @@ export function terminalQa(state: WorkflowState): WorkflowState {
     ...(count >= LOOP_LIMIT
       ? {
           blockedReason:
-            "QA infrastructure: five runs ended without a recorded verdict. Operator recovery required.",
+            "QA infrastructure: five runs ended without a recorded verdict. Manager recovery review required.",
           previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
           stage: "BLOCKED" as const,
         }
@@ -80,7 +80,7 @@ export function qaRejection(state: WorkflowState, code: string): WorkflowState {
     qaInfrastructureFailures: LOOP_LIMIT,
     previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
     stage: "BLOCKED",
-    blockedReason: `QA infrastructure: ${code} repeated five times. Operator recovery required.`,
+    blockedReason: `QA infrastructure: ${code} repeated five times. Manager recovery review required.`,
   };
 }
 

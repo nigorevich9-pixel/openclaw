@@ -34,6 +34,21 @@ test("finalization refuses silent abandonment but not active children or actual 
   );
   assert.equal(finalizationDecision({ ...state, stage: "BLOCKED" }, "blocked", false), undefined);
 });
+
+test("manager must try recovery instead of abandoning a blocked Developer workflow", () => {
+  const blocked = {
+    ...state,
+    stage: "BLOCKED" as const,
+    previousStage: "NEW" as const,
+    developerIncompleteRuns: 3,
+    blockedReason: "Developer ended 3 consecutive runs without a verified milestone or build.",
+  };
+  assert.match(
+    finalizationDecision(blocked, "blocked", false)?.retry?.instruction ?? "",
+    /workflow_recover/,
+  );
+  assert.match(recoveryInstruction(blocked, "blocked", true) ?? "", /workflow_recover/);
+});
 test("a text-only Developer response gets one actionable retry, not a verified task outcome", () => {
   const messages = [
     { role: "user", content: "Implement the scene" },

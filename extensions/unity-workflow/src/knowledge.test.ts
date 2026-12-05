@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { developerRecipes, knowledgeAdvice } from "./knowledge.ts";
+import { developerRecipePointers, developerRecipes, knowledgeAdvice } from "./knowledge.ts";
 
 test("automatic knowledge retrieval prioritizes specific runtime causes and handles absent files", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "unity-kb-"));
@@ -30,4 +30,16 @@ test("developer receives phase recipes without an error trigger", () => {
   }
   assert.match(developerRecipes("implementation", root), /COUNTER-AND-TEXT/);
   assert.match(developerRecipes("build", root), /SCENE-SAVE-AND-BUILD/);
+});
+
+test("build recovery points to the build recipe without reinjecting implementation articles", () => {
+  const state = { editorVerified: true, qaFailed: false, buildVerified: false } as Parameters<
+    typeof developerRecipePointers
+  >[0];
+  const result = developerRecipePointers(state, true);
+  assert.match(result, /unity_build_windows/);
+  assert.match(result, /SCENE-SAVE-AND-BUILD/);
+  assert.doesNotMatch(result, /2D-RENDERING-BLOCKS|COUNTER-AND-TEXT/);
+  assert.ok(result.length < 1000);
+  assert.match(developerRecipePointers(undefined, true), /2D-RENDERING-BLOCKS/);
 });

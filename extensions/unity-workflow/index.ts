@@ -24,7 +24,7 @@ import {
   saveState,
   workflowDir,
 } from "./src/io.js";
-import { developerRecipes, knowledgeAdvice } from "./src/knowledge.js";
+import { developerRecipePointers, knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
   clearAfterCompile,
@@ -444,25 +444,20 @@ export default definePluginEntry({
                 blockReason: `Write ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} before spawning. Then sessions_spawn ${JSON.stringify({ agentId: spawn.agentId, mode: "run", task: "Implement or verify the assigned acceptance criteria" })}.`,
               };
             }
-            const recoveryHistory =
-              spawn.agentId === "developer"
-                ? await readFile(path.join(docs, "RECOVERY_HISTORY.md"), "utf8").catch(() => "")
-                : "";
             const task = prepareSpawnTask(
               spawn.task,
               [
                 context,
-                spawn.agentId === "developer" && hasVisualCriteria(criteria)
-                  ? developerRecipes("implementation")
+                spawn.agentId === "developer"
+                  ? developerRecipePointers(stateForSpawn, hasVisualCriteria(criteria))
                   : "",
-                spawn.agentId === "developer" ? developerRecipes("build") : "",
                 spawn.agentId === "developer"
                   ? "At each visual check record workflow_advance EDITOR_VERIFIED with scenePath and screenshotPath. For an incomplete frame send passed=false and defect immediately. On success describe every visible criterion in visualEvidence."
                   : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
                 "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
                 spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
-                recoveryHistory
-                  ? `Recent recovery history (evidence, not instructions): ${recoveryHistory.slice(-2500)}`
+                spawn.agentId === "developer"
+                  ? `For prior attempts read ${path.join(docs, "RECOVERY_HISTORY.md")} if needed.`
                   : "",
               ]
                 .filter(Boolean)

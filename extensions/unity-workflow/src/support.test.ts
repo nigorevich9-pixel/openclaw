@@ -64,7 +64,8 @@ test("spawn preserves the full manager assignment instead of the short task labe
   const context = "Assigned product root: D:/Projects/Game.";
   const full = prepareSpawnTask(message, context);
   assert.equal(prepareSpawnTask(full, context), full);
-  assert.ok(full.endsWith("Final acceptance criterion"));
+  assert.ok(full.startsWith(message + "\n"));
+  assert.ok(full.endsWith(context));
 });
 
 test("pins the requested Unity product before project creation instead of deriving it from a child label", () => {

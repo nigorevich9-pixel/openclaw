@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { WorkflowState } from "./logic.js";
 
 export const UNITY_KB = "D:/Projects/unity-game-studio/knowledge-base";
 const rules: Array<[RegExp, string]> = [
@@ -50,6 +51,21 @@ export function developerRecipes(phase: "implementation" | "build", root = UNITY
       : ["recipes/2D-RENDERING-BLOCKS.md", "recipes/COUNTER-AND-TEXT.md"],
     root,
   );
+}
+
+// Spawn prompts carry references, not entire articles. Read the relevant recipe on demand.
+export function developerRecipePointers(state: WorkflowState | undefined, visual: boolean): string {
+  const buildOnly = Boolean(state?.editorVerified && !state.qaFailed && !state.buildVerified);
+  const recipes = [
+    ...(visual && !buildOnly ? ["2D-RENDERING-BLOCKS.md", "COUNTER-AND-TEXT.md"] : []),
+    "SCENE-SAVE-AND-BUILD.md",
+  ];
+  return [
+    buildOnly
+      ? "Resume at build verification: inspect HEAD and saved editor evidence, refresh only if stale, then call unity_build_windows. Do not recreate or redesign verified visuals without a concrete defect."
+      : "Inspect existing source and implement only missing criteria.",
+    `Relevant Unity KB recipes (read as needed): ${recipes.map((name) => `${UNITY_KB}/recipes/${name}`).join(", ")}.`,
+  ].join("\n");
 }
 
 function articleExcerpts(files: string[], root: string): string {

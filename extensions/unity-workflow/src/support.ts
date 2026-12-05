@@ -170,7 +170,7 @@ export function spawnOf(
 }
 
 export function prepareSpawnTask(task: string, context: string): string {
-  return task.startsWith(context + "\n") ? task : `${context}\n${task}`;
+  return task.endsWith("\n" + context) ? task : `${task}\n${context}`;
 }
 
 export function commandOf(toolName: string, params: Record<string, unknown>): string {

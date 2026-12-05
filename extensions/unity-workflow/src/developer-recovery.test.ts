@@ -5,8 +5,59 @@ import {
   reconcileChildList,
   terminalQa,
   qaRejection,
+  terminalDeveloper,
+  reviewDeveloperRecovery,
+  startDeveloperRun,
 } from "./developer-recovery.ts";
-import { emptyState } from "./logic.ts";
+import { DEVELOPER_NO_PROGRESS_LIMIT, emptyState, workflowNextAction } from "./logic.ts";
+
+test("a technically successful empty Developer run needs replacement until spawn is accepted", () => {
+  const state = {
+    ...emptyState("game"),
+    managerSessionKey: "manager",
+    developerSessionKey: "child",
+    developerRunId: "run",
+  };
+  const ended = terminalDeveloper(state, "child", "ok", "run")!;
+  assert.equal(ended.lastChildOutcome, "ok");
+  assert.equal(ended.lastDeveloperWorkOutcome, "INCOMPLETE");
+  assert.equal(workflowNextAction(ended), "INSPECT_RECOVERY");
+  const reviewed = reviewDeveloperRecovery(ended);
+  assert.equal(reviewed.recoveryPending, true);
+  assert.equal(workflowNextAction(reviewed), "SPAWN_DEVELOPER");
+  const started = startDeveloperRun({ ...reviewed, developerSessionKey: "replacement" }, "run2", 1);
+  assert.equal(started.recoveryPending, false);
+  assert.equal(workflowNextAction(started), "WAIT_FOR_CHILD");
+  assert.equal(terminalDeveloper(started, "child", "ok", "run"), undefined);
+  const verified = terminalDeveloper({ ...state, buildVerified: true }, "child", "ok", "run")!;
+  assert.equal(verified.lastDeveloperWorkOutcome, "BUILD_VERIFIED");
+  assert.equal(workflowNextAction(verified), "SPAWN_QA");
+});
+
+test("empty Developer replacement runs are bounded, while real milestones reset the budget", () => {
+  let state = emptyState("game");
+  for (let run = 0; run < DEVELOPER_NO_PROGRESS_LIMIT; run++) {
+    state = terminalDeveloper(
+      startDeveloperRun({ ...state, developerSessionKey: "child" }, String(run), run),
+      "child",
+      "ok",
+      String(run),
+    )!;
+  }
+  assert.equal(workflowNextAction(state), "BLOCKED");
+  assert.match(state.blockedReason ?? "", /without a verified milestone/);
+  const progress = terminalDeveloper(
+    {
+      ...emptyState("game"),
+      developerSessionKey: "child",
+      developerIncompleteRuns: 2,
+      developerMilestones: ["IMPLEMENTED"],
+    },
+    "child",
+    "ok",
+  )!;
+  assert.equal(progress.developerIncompleteRuns, 0);
+});
 
 test("a killed registry child with no session-entry status releases exactly its binding", () => {
   const state = {

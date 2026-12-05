@@ -73,10 +73,21 @@ test("pins the requested Unity product before project creation instead of derivi
     return;
   }
   assert.equal(
-    requestedUnityRoot(
-      "Create a Unity project in D:\\Projects\\clicker-game4. Assets are D:\\Projects\\assets.",
-    ),
+    requestedUnityRoot({
+      prompt:
+        "Create a Unity project in D:\\Projects\\clicker-game4. Assets are D:\\Projects\\assets.",
+    }),
     "D:\\Projects\\clicker-game4",
   );
-  assert.equal(requestedUnityRoot("Read Unity assets from D:\\Projects\\assets."), undefined);
+  assert.equal(
+    requestedUnityRoot({ prompt: "Read Unity assets from D:\\Projects\\assets." }),
+    undefined,
+  );
+  assert.equal(
+    requestedUnityRoot({
+      prompt: "Unity project D:\\Projects\\old",
+      currentUserMessage: "Unity project D:\\Projects\\new",
+    }),
+    "D:\\Projects\\new",
+  );
 });

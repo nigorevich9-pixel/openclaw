@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { failureHint, immediateBlockReason, observeFailure } from "./failure-policy.ts";
 import {
   advance,
-  failureHint,
   operationOf,
   emptyState,
   clearAfterCompile,
   clearFixedBlocks,
-  immediateBlockReason,
   LOOP_LIMIT,
   noteFailure,
-  observeFailure,
   repeatBlockReason,
   spawnBlockReason,
   type AdvanceFacts,

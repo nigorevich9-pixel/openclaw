@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { finalizationDecision, recoveryInstruction } from "./finalization.ts";
+import {
+  blockUnresolvedManager,
+  developerFinalizationDecision,
+  finalizationDecision,
+  recoveryInstruction,
+} from "./finalization.ts";
 import { workflowDir } from "./io.ts";
 import { emptyState } from "./logic.ts";
 
@@ -28,6 +33,29 @@ test("finalization refuses silent abandonment but not active children or actual 
     undefined,
   );
   assert.equal(finalizationDecision({ ...state, stage: "BLOCKED" }, "blocked", false), undefined);
+});
+test("a text-only Developer response gets one actionable retry, not a verified task outcome", () => {
+  const messages = [
+    { role: "user", content: "Implement the scene" },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "First, let me check the project: </tool_call>" }],
+    },
+  ];
+  const decision = developerFinalizationDecision(state, messages);
+  assert.equal(decision?.action, "revise");
+  assert.equal(decision?.retry.maxAttempts, 1);
+  assert.equal(
+    developerFinalizationDecision({ ...state, buildVerified: true }, messages),
+    undefined,
+  );
+  assert.equal(
+    developerFinalizationDecision(state, [
+      ...messages,
+      { role: "assistant", content: [{ type: "toolCall", name: "read" }] },
+    ]),
+    undefined,
+  );
 });
 test("QA-approved path is authoritative and machine receipt includes build identity", () => {
   assert.equal(
@@ -62,4 +90,12 @@ test("terminal fallback wakes silent uncompleted manager and corrects stale deli
   );
   assert.equal(recoveryInstruction(approved, `SUCCESS: ${approved.buildPath}`, true), undefined);
   assert.equal(recoveryInstruction({ ...state, qaSessionKey: "qa" }, "NO_REPLY", true), undefined);
+  assert.match(
+    recoveryInstruction(state, "BLOCKED: waiting for Developer", true) ?? "",
+    /sessions_spawn/,
+  );
+  const blocked = blockUnresolvedManager(state);
+  assert.equal(blocked.stage, "BLOCKED");
+  assert.match(blocked.blockedReason ?? "", /SPAWN_DEVELOPER/);
+  assert.equal(recoveryInstruction(blocked, "anything", true), undefined);
 });

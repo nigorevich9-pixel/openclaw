@@ -12,6 +12,7 @@ import {
   reconcileChildList,
   terminalDeveloper,
   terminalQa,
+  startDeveloperRun,
 } from "./src/developer-recovery.js";
 import {
   PINNED_EDITOR,
@@ -19,7 +20,15 @@ import {
   projectVersionError,
 } from "./src/editor-version.js";
 import { hasVisualCriteria } from "./src/evidence.js";
-import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
+import { failureHint, immediateBlockReason, observeFailure } from "./src/failure-policy.js";
+import {
+  blockUnresolvedManager,
+  developerFinalizationDecision,
+  finalizationDecision,
+  MANAGER_RECOVERY_LIMIT,
+  recoveryInstruction,
+} from "./src/finalization.js";
+import { inspectTool } from "./src/inspect-tool.js";
 import {
   bindSession,
   fileMtime,
@@ -32,12 +41,10 @@ import {
 import { developerRecipePointers, knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
+  DEVELOPER_NO_PROGRESS_LIMIT,
   clearAfterCompile,
-  immediateBlockReason,
-  failureHint,
   noteFailure,
   markDeveloperProgress,
-  observeFailure,
   repeatBlockReason,
   spawnBlockReason,
 } from "./src/logic.js";
@@ -63,7 +70,6 @@ import {
   createProjectTool,
   executeScriptTool,
   buildWindowsTool,
-  inspectTool,
 } from "./src/tools.js";
 import { managerWaitNudge, registerWatchdog } from "./src/watchdog.js";
 
@@ -98,34 +104,34 @@ export default definePluginEntry({
       }
       if (event.agentId === "developer") {
         const state = await loadState(projectPath);
-        state.developerRunId = event.runId;
-        state.developerSpawned = true;
-        state.developerLastActivity = new Date().toISOString();
-        state.developerLastProgress = state.developerLastActivity;
-        state.developerMilestones = [];
-        await saveState(state);
+        await saveState(startDeveloperRun(state, event.runId, Date.now()));
       }
     });
     api.on("subagent_ended", async (event) => {
       const projectPath = await projectForSession(event.targetSessionKey);
       if (!projectPath) return;
       const state = await loadState(projectPath);
-      await appendFile(
-        path.join(workflowDir(projectPath), "AGENT_RUNS.md"),
-        `\n- ${new Date(event.endedAt ?? Date.now()).toISOString()} END ${event.targetSessionKey} run=${event.runId ?? "unknown"} outcome=${event.outcome ?? event.reason}\n`,
-        "utf8",
-      ).catch((error) =>
-        api.logger.warn(`unity-workflow lifecycle receipt failed: ${String(error)}`),
-      );
       const released = terminalDeveloper(
         state,
         event.targetSessionKey,
         event.outcome ?? event.reason,
         event.runId,
       );
+      await appendFile(
+        path.join(workflowDir(projectPath), "AGENT_RUNS.md"),
+        `\n- ${new Date(event.endedAt ?? Date.now()).toISOString()} END ${event.targetSessionKey} run=${event.runId ?? "unknown"} outcome=${event.outcome ?? event.reason}${released ? ` workOutcome=${released.lastDeveloperWorkOutcome}` : ""}\n`,
+        "utf8",
+      ).catch((error) =>
+        api.logger.warn(`unity-workflow lifecycle receipt failed: ${String(error)}`),
+      );
       if (released) {
         await saveState(released);
-        // Core delivers the completion event; the next prompt requires reconciliation.
+        // Core delivers the completion event; its technical status does not verify a build.
+        if (released.lastDeveloperWorkOutcome === "INCOMPLETE") {
+          api.logger.warn(
+            `Unity Developer run ${event.runId} ended without verified build; work is INCOMPLETE.`,
+          );
+        }
       }
       if (
         state.qaSessionKey === event.targetSessionKey &&
@@ -136,7 +142,7 @@ export default definePluginEntry({
     });
 
     api.on("before_agent_finalize", async (event, ctx) => {
-      if (ctx.agentId !== "main") {
+      if (ctx.agentId !== "main" && ctx.agentId !== "developer") {
         return;
       }
       const project = await projectForSession(event.sessionKey ?? ctx.sessionKey);
@@ -144,6 +150,12 @@ export default definePluginEntry({
         return;
       }
       const state = await loadState(project);
+      if (ctx.agentId === "developer") {
+        if (state.developerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
+          return;
+        }
+        return developerFinalizationDecision(state, event.messages ?? []);
+      }
       if (state.managerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
         return;
       }
@@ -154,8 +166,9 @@ export default definePluginEntry({
       );
     });
 
-    // Core can skip finalize hooks for NO_REPLY; recover once per unchanged workflow state.
-    const silentWake = new Map<string, string>();
+    // Core cannot always revise a turn after a real side effect. Retry the
+    // concrete next operation twice, then leave a durable, visible blocker.
+    const silentWake = new Map<string, { signature: string; attempts: number }>();
     api.on("agent_end", async (event, ctx) => {
       if (ctx.agentId !== "main" || !ctx.sessionKey) {
         return;
@@ -177,21 +190,37 @@ export default definePluginEntry({
       );
       const instruction = recoveryInstruction(state, textOf(last).trim(), event.success);
       if (!instruction) {
+        silentWake.delete(project);
         return;
       }
-      const signature = `${state.stage}:${state.buildId}:${state.lastChildOutcome}:${state.lastError}:${state.developerLastActivity}`;
-      if (silentWake.get(project) === signature) {
+      const signature = `${ctx.sessionKey}:${state.stage}:${state.buildId}:${state.lastChildOutcome}:${state.lastError}:${state.developerLastActivity}`;
+      const previous = silentWake.get(project);
+      const attempts = previous?.signature === signature ? previous.attempts : 0;
+      if (attempts >= MANAGER_RECOVERY_LIMIT) {
+        if (!state.qaVerified) {
+          const blocked = blockUnresolvedManager(state);
+          await saveState(blocked);
+          api.logger.warn(`Unity workflow ${project}: ${blocked.blockedReason}`);
+          await appendFile(
+            path.join(workflowDir(project), "RECOVERY_HISTORY.md"),
+            `\n## Recovery exhausted ${new Date().toISOString()}\n${blocked.blockedReason}\n`,
+            "utf8",
+          );
+        }
         return;
       }
-      silentWake.set(project, signature);
-      await wake(api, ctx.sessionKey, instruction, 30_000);
+      if (await wake(api, ctx.sessionKey, instruction, 30_000)) {
+        silentWake.set(project, { signature, attempts: attempts + 1 });
+      } else {
+        api.logger.warn(`Unity workflow recovery could not schedule ${ctx.sessionKey}.`);
+      }
     });
 
     const boundSessions = new Set<string>();
     api.on("before_prompt_build", async (event, ctx) => {
       let projectPath = await projectForSession(ctx.sessionKey);
       if (!projectPath && ctx.agentId === "main" && ctx.sessionKey) {
-        projectPath = requestedUnityRoot(event.currentUserMessage ?? "");
+        projectPath = requestedUnityRoot(event);
         if (projectPath) {
           await bindSession(ctx.sessionKey, projectPath, "manager");
           await mkdir(workflowDir(projectPath), { recursive: true });
@@ -209,10 +238,10 @@ export default definePluginEntry({
         : "";
       return {
         prependContext: [
-          projectPath
+          projectPath && ctx.agentId === "main"
             ? `Workflow documentation: ${workflowDir(projectPath)}. Manager: write acceptance criteria there and spawn Developer even if the product does not exist. Only Developer may create, edit and build the product. TASK_PROGRESS.md is current notes only; machine state overrides all history.`
             : "",
-          stateSummary(state),
+          stateSummary(state, ctx.agentId === "main"),
           state?.lastError ? knowledgeAdvice(state.lastError) : "",
           note,
           progress.slice(-5000),
@@ -269,17 +298,18 @@ export default definePluginEntry({
     api.on("before_tool_call", async (event, ctx) => {
       try {
         const assigned = await projectForSession(ctx.sessionKey);
-        if (ctx.agentId === "main" && assigned) {
-          const managerState = await loadState(assigned);
+        if (ctx.agentId === "main") {
+          const managerState = assigned ? await loadState(assigned) : undefined;
           const reason =
             managerBlockReason(event.toolName, event.params, managerState) ??
-            managerWaitNudge(
-              event.toolName,
-              event.params,
-              managerState,
-              managerWaitNotified,
-              Date.now(),
-            );
+            (managerState &&
+              managerWaitNudge(
+                event.toolName,
+                event.params,
+                managerState,
+                managerWaitNotified,
+                Date.now(),
+              ));
           if (reason) return { block: true, blockReason: reason };
         }
         const command = commandOf(event.toolName, event.params);
@@ -393,7 +423,8 @@ export default definePluginEntry({
           }
           if (
             stateForSpawn?.stage === "BLOCKED" &&
-            (stateForSpawn.qaInfrastructureFailures ?? 0) >= 5
+            ((stateForSpawn.qaInfrastructureFailures ?? 0) >= 5 ||
+              (stateForSpawn.developerIncompleteRuns ?? 0) >= DEVELOPER_NO_PROGRESS_LIMIT)
           ) {
             return { block: true, blockReason: stateForSpawn.blockedReason };
           }
@@ -438,7 +469,11 @@ export default definePluginEntry({
               blockReason: `Developer ${stateForSpawn.developerSessionKey} is active; wait for terminal result before independent QA.`,
             };
           }
-          if (stateForSpawn?.recoveryPending && spawn.agentId === "developer") {
+          if (
+            stateForSpawn?.recoveryPending &&
+            !stateForSpawn.recoveryReviewed &&
+            spawn.agentId === "developer"
+          ) {
             return {
               block: true,
               blockReason:

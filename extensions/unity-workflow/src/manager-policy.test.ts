@@ -29,6 +29,18 @@ test("manager cannot execute production work even before project creation", () =
   assert.ok(
     managerBlockReason("edit", { path: path.join(state.projectPath, "Assets", "Game.cs") }, state),
   );
+  assert.ok(managerBlockReason("unity_create_project", {}, undefined));
+  assert.ok(
+    managerBlockReason("dispatch_action", { id: "unity_create_project", args: {} }, undefined),
+  );
+  assert.ok(managerBlockReason("exec", { command: "unity projects create Game" }, undefined));
+});
+test("manager can yield for a live child but not wait for a terminal one", () => {
+  const active = { ...state, developerSessionKey: "child" };
+  assert.equal(managerBlockReason("sessions_yield", {}, active), undefined);
+  assert.equal(managerBlockReason("agents_wait", {}, active), undefined);
+  assert.match(managerBlockReason("sessions_yield", {}, state) ?? "", /developer/i);
+  assert.match(managerBlockReason("subagents", { action: "wait" }, state) ?? "", /developer/i);
 });
 test("manager can delegate and write acceptance criteria before physical creation", () => {
   for (const tool of [

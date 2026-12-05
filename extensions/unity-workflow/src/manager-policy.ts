@@ -1,17 +1,35 @@
 import path from "node:path";
 import { approvedBuildReceipt } from "./finalization.js";
 import { workflowDir } from "./io.js";
-import type { WorkflowState } from "./logic.js";
-import { nested, stringValue } from "./support.js";
+import { workflowNextInstruction, type WorkflowState } from "./logic.js";
+import { nested, shellCommand, stringValue } from "./support.js";
 
 // Manager owns orchestration and acceptance, never production execution.
 export function managerBlockReason(
   tool: string,
   params: Record<string, unknown>,
-  state: WorkflowState,
+  state?: WorkflowState,
 ): string | undefined {
   const action =
     tool === "dispatch_action" ? (stringValue(params.id) ?? "").split(/[:/]/).at(-1) : tool;
+  const production =
+    action?.startsWith("unity_") ||
+    action === "workflow_advance" ||
+    /\bunity(?:\.exe)?\b/i.test(shellCommand(tool, params) ?? "");
+  // Even the first Unity production call must not bypass the Manager role.
+  if (!state && !production) {
+    return;
+  }
+  if (
+    state &&
+    (action === "sessions_yield" ||
+      action === "agents_wait" ||
+      (action === "subagents" && (params.action ?? nested(params, "action")) === "wait"))
+  ) {
+    return state.developerSessionKey || state.qaSessionKey
+      ? undefined
+      : workflowNextInstruction(state);
+  }
   if (
     [
       "read",
@@ -27,7 +45,7 @@ export function managerBlockReason(
     ].includes(action ?? "")
   )
     return;
-  if (action === "write" || action === "edit") {
+  if (state && (action === "write" || action === "edit")) {
     const target =
       stringValue(params.path) ??
       stringValue(params.file_path) ??

@@ -1,4 +1,4 @@
-import { LOOP_LIMIT, type WorkflowState } from "./logic.js";
+import { DEVELOPER_NO_PROGRESS_LIMIT, LOOP_LIMIT, type WorkflowState } from "./logic.js";
 import { recordValue } from "./support.js";
 
 export function terminalDeveloper(
@@ -12,13 +12,44 @@ export function terminalDeveloper(
     (runId && state.developerRunId && runId !== state.developerRunId)
   )
     return;
+  const incomplete = !state.buildVerified;
+  const incompleteRuns =
+    incomplete && !state.developerMilestones?.length ? (state.developerIncompleteRuns ?? 0) + 1 : 0;
   return {
     ...state,
     developerSessionKey: undefined,
     developerSpawned: false,
     developerRunId: undefined,
     lastChildOutcome: outcome,
-    recoveryPending: !state.buildVerified,
+    lastDeveloperWorkOutcome: incomplete ? "INCOMPLETE" : "BUILD_VERIFIED",
+    developerIncompleteRuns: incompleteRuns,
+    recoveryPending: incomplete,
+    recoveryReviewed: false,
+    ...(incompleteRuns >= DEVELOPER_NO_PROGRESS_LIMIT
+      ? {
+          previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
+          stage: "BLOCKED" as const,
+          blockedReason: `Developer ended ${incompleteRuns} consecutive runs without a verified milestone or build. Operator recovery required.`,
+        }
+      : {}),
+  };
+}
+
+export function reviewDeveloperRecovery(state: WorkflowState): WorkflowState {
+  return state.recoveryPending ? { ...state, recoveryReviewed: true } : state;
+}
+
+export function startDeveloperRun(state: WorkflowState, runId: string, now: number): WorkflowState {
+  const startedAt = new Date(now).toISOString();
+  return {
+    ...state,
+    developerRunId: runId,
+    developerSpawned: true,
+    developerLastActivity: startedAt,
+    developerLastProgress: startedAt,
+    developerMilestones: [],
+    recoveryPending: false,
+    recoveryReviewed: false,
   };
 }
 
@@ -117,5 +148,5 @@ export function reconcileChildList(
 
 export function developerRecoveryContext(state: WorkflowState | undefined): string {
   if (!state?.lastChildOutcome && !state?.developerStallReason) return "";
-  return `Previous Developer outcome: ${state.lastChildOutcome ?? "unknown"}. ${state.developerStallReason ?? ""} Last visual observation: ${state.lastVisualObservation ?? "none recorded"}. Last inspected image: ${state.lastEditorFrame ?? "none recorded"}. Last recorded error: ${state.lastError ?? "none"}. Failed build: ${state.failedBuild?.id ?? "none"} at ${state.failedBuild?.path ?? "none"}. ${state.failedBuild?.defect ?? ""} Read TASK_PROGRESS.md for previous hypotheses; do not repeat an ineffective fix. Resume existing work, not project creation. Inspect pending processes, logs and Pipeline; use the interactive Local-Unity-QA-User node for GUI. Try a changed strategy, not the same failed launch.`;
+  return `Previous Developer run outcome: ${state.lastChildOutcome ?? "unknown"}; work outcome: ${state.lastDeveloperWorkOutcome ?? "unverified"}. ${state.developerStallReason ?? ""} Last visual observation: ${state.lastVisualObservation ?? "none recorded"}. Last inspected image: ${state.lastEditorFrame ?? "none recorded"}. Last recorded error: ${state.lastError ?? "none"}. Failed build: ${state.failedBuild?.id ?? "none"} at ${state.failedBuild?.path ?? "none"}. ${state.failedBuild?.defect ?? ""} Read TASK_PROGRESS.md for previous hypotheses; do not repeat an ineffective fix. Resume existing work, not project creation. Inspect pending processes, logs and Pipeline; use the interactive Local-Unity-QA-User node for GUI. Try a changed strategy, not the same failed launch.`;
 }

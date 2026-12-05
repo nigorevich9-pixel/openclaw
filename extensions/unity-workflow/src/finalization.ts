@@ -1,4 +1,37 @@
-import type { WorkflowState } from "./logic.js";
+import { workflowNextAction, workflowNextInstruction, type WorkflowState } from "./logic.js";
+import { recordValue } from "./support.js";
+
+/** Retry the acknowledgement-only Developer turn once, before the runtime closes it. */
+export function developerFinalizationDecision(state: WorkflowState, messages: unknown[]) {
+  if (state.buildVerified || state.stage === "BLOCKED") {
+    return;
+  }
+  const start = messages.findLastIndex((message) => recordValue(message)?.role === "user");
+  if (start < 0) {
+    return;
+  }
+  const usedTool = messages.slice(start + 1).some((message) => {
+    const entry = recordValue(message);
+    return (
+      entry?.role === "toolResult" ||
+      (Array.isArray(entry?.content) &&
+        entry.content.some((part) => recordValue(part)?.type === "toolCall"))
+    );
+  });
+  if (usedTool) {
+    return;
+  }
+  return {
+    action: "revise" as const,
+    reason: "Developer ended with no tool calls and no verified build.",
+    retry: {
+      instruction:
+        "Your previous response only described intent. Execute the assignment now: use ls/read or dispatch_action to inspect the assigned project, then implement, verify and register the build. If genuinely blocked, state the concrete reason. Do not merely announce readiness.",
+      idempotencyKey: "unity-developer-empty-turn",
+      maxAttempts: 1,
+    },
+  };
+}
 
 export function approvedBuildReceipt(state: WorkflowState): string | undefined {
   if (
@@ -19,19 +52,16 @@ export function finalizationDecision(
   candidate: string,
   supportsPresentation: boolean,
 ) {
-  if (state.developerSessionKey || state.qaSessionKey || state.stage === "BLOCKED") {
+  const next = workflowNextAction(state);
+  if (next === "WAIT_FOR_CHILD" || next === "BLOCKED") {
     return;
   }
   if (!state.qaVerified) {
-    const next =
-      state.buildVerified && state.buildPath
-        ? `Launch independent QA for ${state.buildPath}.`
-        : "Call workflow_inspect, then assign Developer only the missing work or explain a concrete external blocker.";
     return {
       action: "revise" as const,
       reason: "Unity workflow has not completed and no child is active.",
       retry: {
-        instruction: `Do not return NO_REPLY or stop. ${next}`,
+        instruction: `Do not return NO_REPLY or stop. ${workflowNextInstruction(state)}`,
         idempotencyKey: `unity-continue:${state.projectPath}`,
         maxAttempts: 2,
       },
@@ -70,7 +100,7 @@ export function finalizationDecision(
 export function recoveryInstruction(
   state: WorkflowState,
   candidate: string,
-  success: boolean,
+  _success: boolean,
 ): string | undefined {
   if (state.stage === "BLOCKED" || state.developerSessionKey || state.qaSessionKey) {
     return undefined;
@@ -86,8 +116,17 @@ export function recoveryInstruction(
     }
     return `Required final delivery, never NO_REPLY. Report the following QA-approved receipt, verbatim; do not rebuild:\n${receipt}`;
   }
-  if (success && /^BLOCKED\b/i.test(candidate)) {
-    return undefined;
-  }
-  return "Required continuation of the unfinished Unity task, not a conditional alert. Never return NO_REPLY. Call workflow_inspect and continue only if no child is active, using the latest state. If QA has passed, report the exact verified build; otherwise delegate missing work or report a concrete external blocker.";
+  return `Required continuation of the unfinished Unity task, not a conditional alert or status report. Never return NO_REPLY. Call workflow_inspect with projectPath ${state.projectPath} and follow its latest nextAction. ${workflowNextInstruction(state)} A finished run is not proof of completed work.`;
+}
+
+export const MANAGER_RECOVERY_LIMIT = 2;
+
+export function blockUnresolvedManager(state: WorkflowState): WorkflowState {
+  return {
+    ...state,
+    previousStage: state.stage === "BLOCKED" ? state.previousStage : state.stage,
+    stage: "BLOCKED",
+    blockedReason: `Manager did not perform ${workflowNextAction(state)} after bounded recovery; no child is active. Operator recovery required.`,
+    updatedAt: new Date().toISOString(),
+  };
 }

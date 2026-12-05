@@ -1,12 +1,12 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { failureHint, normalizeAssetPath, observeFailure } from "./failure-policy.js";
 import { fileExists, fileMtime, projectForSession, projectPathFromText, runCommand } from "./io.js";
 import {
   LOOP_LIMIT,
-  failureHint,
-  observeFailure,
-  normalizeAssetPath,
+  workflowNextAction,
+  workflowNextInstruction,
   type WorkflowState,
 } from "./logic.js";
 
@@ -87,7 +87,12 @@ export async function unity(projectPath: string, args: string[], timeoutMs: numb
 
 // Only a direct child of D:/Projects in an explicit Unity assignment is a pending product root.
 // Do not create workflow files before the CLI has initialized that root.
-export function requestedUnityRoot(message: string): string | undefined {
+export function requestedUnityRoot(event: {
+  prompt: string;
+  currentUserMessage?: string;
+}): string | undefined {
+  // The embedded runtime supplies prompt/messages; currentUserMessage is optional.
+  const message = event.currentUserMessage ?? event.prompt;
   if (!/\bunity\b|юнити/i.test(message)) {
     return undefined;
   }
@@ -283,13 +288,14 @@ export function parseBuild(text: string): { result?: string; id?: string } {
 export function publicState(state: WorkflowState) {
   return {
     stage: state.stage,
-    lifecycle: state.qaVerified
-      ? "SUCCESS"
-      : state.buildVerified
-        ? "READY_FOR_QA"
-        : state.stage === "BLOCKED"
-          ? "BLOCKED"
-          : "IN_PROGRESS",
+    lifecycle:
+      state.stage === "BLOCKED"
+        ? "BLOCKED"
+        : state.qaVerified
+          ? "SUCCESS"
+          : state.buildVerified
+            ? "READY_FOR_QA"
+            : "IN_PROGRESS",
     editorVerified: state.editorVerified ?? false,
     interactiveRequired: state.interactiveRequired ?? false,
     editorVerifiedHead: state.editorVerifiedHead ?? null,
@@ -302,6 +308,15 @@ export function publicState(state: WorkflowState) {
     buildWarning: state.buildWarning ?? null,
     developerLastProgress: state.developerLastProgress ?? null,
     recoveryPending: state.recoveryPending ?? false,
+    recoveryReviewed: state.recoveryReviewed ?? false,
+    lastChildOutcome: state.lastChildOutcome ?? null,
+    lastDeveloperWorkOutcome: state.lastDeveloperWorkOutcome ?? null,
+    developerSessionKey: state.developerSessionKey ?? null,
+    developerRunId: state.developerRunId ?? null,
+    qaSessionKey: state.qaSessionKey ?? null,
+    qaRunId: state.qaRunId ?? null,
+    nextAction: workflowNextAction(state),
+    blockedReason: state.blockedReason ?? null,
     compileVerified: state.compileVerified,
     buildVerified: state.buildVerified,
     qaVerified: state.qaVerified,
@@ -413,19 +428,21 @@ export function trim(value: string): string {
   return value.trim().slice(0, 4000);
 }
 
-export function stateSummary(state: WorkflowState | undefined): string {
+export function stateSummary(state: WorkflowState | undefined, manager: boolean): string {
   if (!state) {
     return [
       "Unity workflow: no project is bound yet.",
       "Record diagnostic evidence with workflow_advance when needed; do not force every stage.",
-      "Use unity_create_project, unity_execute_script, and unity_build_windows.",
+      manager
+        ? "Manager: bind the exact assigned Unity project and delegate to Developer; only Developer may create, edit or build. Never execute production tools yourself."
+        : "Inspect the assigned product and use the Unity workflow tools to record real evidence.",
       "Do not treat a compaction summary as a successful build.",
     ].join("\n");
   }
   return [
     "Unity workflow state (authoritative; ignore conflicting summaries):",
     `project: ${state.projectPath}`,
-    `stage: ${state.stage}; lifecycle: ${state.qaVerified ? "SUCCESS" : state.buildVerified ? "READY_FOR_QA" : state.stage === "BLOCKED" ? "BLOCKED" : "IN_PROGRESS"}`,
+    `stage: ${state.stage}; lifecycle: ${publicState(state).lifecycle}`,
     `compileVerified: ${state.compileVerified}`,
     `buildVerified: ${state.buildVerified}`,
     `qaVerified: ${state.qaVerified}`,
@@ -443,10 +460,8 @@ export function stateSummary(state: WorkflowState | undefined): string {
     `last meaningful progress: ${state.developerLastProgress ?? "unknown"}; milestones: ${state.developerMilestones?.join(", ") ?? "none"}`,
     `visual self-test required: ${state.visualRequired || state.interactiveRequired || false}; input required: ${state.interactiveRequired ?? false}; verified HEAD: ${state.editorVerifiedHead ?? "none"}`,
     state.buildWarning ?? "",
-    `last child outcome: ${state.lastChildOutcome ?? "none"}`,
-    state.recoveryPending
-      ? "RECOVERY: call workflow_inspect. If buildVerified is false, reassign only missing build registration work to Developer; if verified, send to QA. Manager must not implement source changes."
-      : "",
+    `last child run outcome: ${state.lastChildOutcome ?? "none"}; last Developer work outcome: ${state.lastDeveloperWorkOutcome ?? "unverified"}`,
+    manager ? `nextAction: ${workflowNextAction(state)}. ${workflowNextInstruction(state)}` : "",
     "Record EDITOR_VERIFIED for static visual and interactive builds. Verify only requested criteria.",
     "A missing exe means the build did not succeed. Never return NO_REPLY while the assigned task is unfinished and no child is active. Final report must copy the exact state buildPath, buildId, commitSha and exeSha256 after QA_PASSED.",
   ].join("\n");

@@ -342,6 +342,8 @@ export function publicState(state: WorkflowState) {
     qaFailed: state.qaFailed,
     qaFrame: state.qaFrame ?? null,
     qaInfrastructureFailures: state.qaInfrastructureFailures ?? 0,
+    developerIncompleteRuns: state.developerIncompleteRuns ?? 0,
+    managerRecovery: state.managerRecovery ?? null,
     failedBuild: state.failedBuild ?? null,
     buildWarning: state.buildWarning ?? null,
     developerLastProgress: state.developerLastProgress ?? null,
@@ -493,6 +495,10 @@ export function stateSummary(state: WorkflowState | undefined, manager: boolean)
     `failedFile: ${state.failedFile ?? "none"}`,
     `consecutiveFailures: ${state.consecutiveFailures}`,
     `QA infrastructure runs without verdict: ${state.qaInfrastructureFailures ?? 0}/5`,
+    `Developer incomplete runs: ${state.developerIncompleteRuns ?? 0}/3`,
+    manager && state.managerRecovery
+      ? `Manager recovery plans at ${state.managerRecovery.checkpoint}: ${state.managerRecovery.attempts.length}; see RECOVERY_HISTORY.md for diagnosis and tried strategies.`
+      : "",
     state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
     `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
     `last meaningful progress: ${state.developerLastProgress ?? "unknown"}; milestones: ${state.developerMilestones?.join(", ") ?? "none"}`,

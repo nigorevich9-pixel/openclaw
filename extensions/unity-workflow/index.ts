@@ -41,14 +41,15 @@ import {
 import { developerRecipePointers, knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
-  DEVELOPER_NO_PROGRESS_LIMIT,
   clearAfterCompile,
   noteFailure,
   markDeveloperProgress,
   repeatBlockReason,
   spawnBlockReason,
+  workflowNextInstruction,
 } from "./src/logic.js";
 import { managerBlockReason } from "./src/manager-policy.js";
+import { recoverTool } from "./src/recover-tool.js";
 import {
   canPersist,
   commandOf,
@@ -86,6 +87,7 @@ export default definePluginEntry({
     api.registerTool(executeScriptTool(), { name: "unity_execute_script" });
     api.registerTool(buildWindowsTool(), { name: "unity_build_windows" });
     api.registerTool(inspectTool(), { name: "workflow_inspect" });
+    api.registerTool((ctx) => recoverTool(ctx), { name: "workflow_recover" });
 
     api.on("subagent_spawned", async (event, ctx) => {
       const projectPath = await projectForSession(ctx.requesterSessionKey);
@@ -198,7 +200,7 @@ export default definePluginEntry({
       const previous = silentWake.get(project);
       const attempts = previous?.signature === signature ? previous.attempts : 0;
       if (attempts >= MANAGER_RECOVERY_LIMIT) {
-        if (!state.qaVerified) {
+        if (!state.qaVerified && state.stage !== "BLOCKED") {
           const blocked = blockUnresolvedManager(state);
           await saveState(blocked);
           api.logger.warn(`Unity workflow ${project}: ${blocked.blockedReason}`);
@@ -426,12 +428,8 @@ export default definePluginEntry({
               /* unknown status: keep binding and ask manager to inspect */
             }
           }
-          if (
-            stateForSpawn?.stage === "BLOCKED" &&
-            ((stateForSpawn.qaInfrastructureFailures ?? 0) >= 5 ||
-              (stateForSpawn.developerIncompleteRuns ?? 0) >= DEVELOPER_NO_PROGRESS_LIMIT)
-          ) {
-            return { block: true, blockReason: stateForSpawn.blockedReason };
+          if (stateForSpawn?.stage === "BLOCKED") {
+            return { block: true, blockReason: workflowNextInstruction(stateForSpawn) };
           }
           if (spawn.agentId === "qa" && !stateForSpawn?.buildVerified) {
             return {
@@ -502,6 +500,10 @@ export default definePluginEntry({
               spawn.task,
               [
                 context,
+                stateForSpawn?.managerRecovery?.checkpoint === stateForSpawn?.stage &&
+                stateForSpawn?.managerRecovery?.attempts.at(-1)
+                  ? `Manager recovery plan: ${JSON.stringify(stateForSpawn.managerRecovery.attempts.at(-1))}. Follow this changed strategy; do not repeat the prior failure.`
+                  : "",
                 spawn.agentId === "developer"
                   ? developerRecipePointers(stateForSpawn, hasVisualCriteria(criteria))
                   : "",
@@ -532,6 +534,14 @@ export default definePluginEntry({
           }
         }
         if (!projectPath) {
+          return allow();
+        }
+        // Explicit recovery owns the blocker; do not auto-clear it in the admission hook.
+        const action =
+          event.toolName === "dispatch_action"
+            ? stringValue(event.params.id)?.split(/[:/]/).at(-1)
+            : event.toolName;
+        if (action === "workflow_recover" || action === "workflow_inspect") {
           return allow();
         }
         let state = await loadState(projectPath);

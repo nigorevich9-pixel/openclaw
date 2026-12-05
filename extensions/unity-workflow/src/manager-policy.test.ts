@@ -50,6 +50,7 @@ test("manager can delegate and write acceptance criteria before physical creatio
     "sessions_spawn",
     "subagents",
     "workflow_inspect",
+    "workflow_recover",
   ]) {
     assert.equal(managerBlockReason(tool, {}, state), undefined, tool);
   }

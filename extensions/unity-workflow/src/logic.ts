@@ -121,8 +121,14 @@ export function workflowNextInstruction(state: WorkflowState): string {
   switch (workflowNextAction(state)) {
     case "WAIT_FOR_CHILD":
       return "A child is active. Use sessions_yield or the child completion event; never busy-poll.";
-    case "BLOCKED":
-      return `${state.blockedReason ?? "Workflow is blocked."} ${canManagerRecover(state) ? `Manager: inspect prior runs and RECOVERY_HISTORY.md, then call workflow_recover for ${state.projectPath} with failureKind, factual diagnosis and a genuinely changed strategy. Follow its next instruction; do not mark unverified work successful.` : "No safe automatic recovery is available; report the concrete blocker."}`;
+    case "BLOCKED": {
+      // Old persisted blocks are still recoverable; supersede the obsolete operator-only instruction.
+      const reason = (state.blockedReason ?? "Workflow is blocked.").replace(
+        /\s*Operator recovery required\.?$/i,
+        "",
+      );
+      return `${reason} ${canManagerRecover(state) ? `Manager: inspect prior runs and RECOVERY_HISTORY.md, then call workflow_recover for ${state.projectPath} with failureKind, factual diagnosis and a genuinely changed strategy. Follow its next instruction; do not mark unverified work successful.` : "No safe automatic recovery is available; report the concrete blocker."}`;
+    }
     case "REPORT_SUCCESS":
       return "Report only the exact QA-approved build receipt.";
     case "SPAWN_QA":

@@ -112,5 +112,5 @@ test("terminal fallback wakes silent uncompleted manager and corrects stale deli
   const blocked = blockUnresolvedManager(state);
   assert.equal(blocked.stage, "BLOCKED");
   assert.match(blocked.blockedReason ?? "", /SPAWN_DEVELOPER/);
-  assert.equal(recoveryInstruction(blocked, "anything", true), undefined);
+  assert.match(recoveryInstruction(blocked, "anything", true) ?? "", /workflow_recover/);
 });

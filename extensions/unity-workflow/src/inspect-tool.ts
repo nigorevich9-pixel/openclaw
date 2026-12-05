@@ -12,7 +12,7 @@ import {
   saveState,
   workflowDir,
 } from "./io.js";
-import { DEVELOPER_NO_PROGRESS_LIMIT, workflowNextInstruction } from "./logic.js";
+import { workflowNextInstruction } from "./logic.js";
 import { canPersist, jsonResult, publicState, stringValue, underProjects } from "./support.js";
 
 export function inspectTool() {
@@ -20,7 +20,7 @@ export function inspectTool() {
     name: "workflow_inspect",
     label: "Inspect existing Unity work",
     description:
-      "Read actual Git status and build evidence. If a terminal Developer left no recorded executable, recovery is recorded automatically. If a build exists or an operation is blocked, provide recoveryNote describing the observed result and changed strategy.",
+      "Read actual Git status and build evidence. If a terminal Developer left no recorded executable, recovery is recorded automatically. If the workflow is BLOCKED, the assigned Manager must use workflow_recover with a factual diagnosis and changed strategy.",
     parameters: Type.Object({
       projectPath: Type.String(),
       recoveryNote: Type.Optional(Type.String()),
@@ -74,24 +74,8 @@ export function inspectTool() {
         !diff.code
           ? `No verified build exists. Git status: ${status.stdout.slice(0, 1500)}. Reassign Developer to inspect the existing scene/source, fix ${state.lastError ?? "missing verified build"}, and register a fresh build without recreating the project.`
           : undefined);
-      if (note && !status.code && !diff.code) {
+      if (note && !status.code && !diff.code && state.stage !== "BLOCKED") {
         Object.assign(state, reviewDeveloperRecovery(state));
-        if (
-          state.stage === "BLOCKED" &&
-          ((state.qaInfrastructureFailures ?? 0) >= 5 ||
-            (state.developerIncompleteRuns ?? 0) >= DEVELOPER_NO_PROGRESS_LIMIT)
-        ) {
-          // An agent note cannot clear the infrastructure retry ceiling.
-          return jsonResult({ ok: false, reason: state.blockedReason, state: publicState(state) });
-        }
-        // Explicit recovery review permits a new strategy, without marking compilation/build successful.
-        if (stringValue(params.recoveryNote) && state.blockedFingerprints.length > 0) {
-          state.failures = [];
-          state.blockedFingerprints = [];
-          state.consecutiveFailures = 0;
-          if (state.stage === "BLOCKED") state.stage = state.previousStage ?? "NEW";
-          state.blockedReason = undefined;
-        }
         await mkdir(path.dirname(progressPath), { recursive: true });
         await appendFile(
           path.join(workflowDir(projectPath), "RECOVERY_HISTORY.md"),
@@ -102,7 +86,7 @@ export function inspectTool() {
       }
       return jsonResult({
         ok: status.code === 0 && diff.code === 0,
-        recoveryRecorded: Boolean(note && !status.code && !diff.code),
+        recoveryRecorded: Boolean(note && !status.code && !diff.code && state.stage !== "BLOCKED"),
         projectPath,
         head: await gitHead(projectPath),
         gitStatus: status.stdout || status.stderr,

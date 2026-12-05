@@ -293,7 +293,14 @@ test("a static visual build requires the checked scene and screenshot from this 
     visualEvidence: "Red square and title visible",
   };
   assert.equal(advance(state, { stage: "BUILD_VERIFIED" }, facts()).ok, false);
-  assert.equal(advance(state, request, facts({ screenshotNewerThanHead: false })).ok, false);
+  const stale = advance(state, request, facts({ screenshotNewerThanHead: false }));
+  assert.equal(stale.ok, false);
+  assert.match(stale.reason, /predates the latest Unity source commit/);
+  assert.match(advance(state, request, facts({ worktreeDirty: true })).reason, /git status/);
+  assert.match(
+    advance(state, request, facts({ screenshotExists: false })).reason,
+    /existing screenshot/,
+  );
   const observed = advance(state, request, facts({ screenshotNewerThanHead: true }));
   assert.equal(observed.ok, true);
   assert.equal(advance(observed.state, { stage: "BUILD_VERIFIED" }, facts()).ok, true);

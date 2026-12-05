@@ -86,7 +86,12 @@ function DesktopRow(props: {
 }) {
   const stop = props.createStop(() => props.row);
   const depth = () => props.row.depth ?? 0;
-  const name = () => resolveSessionDisplayName(props.row.session.key, props.row.session);
+  const name = () => {
+    const session = props.row.session;
+    const label = resolveSessionDisplayName(session.key, session);
+    const role = session.agentId ?? session.key.split(":")[1];
+    return role ? `${role} · ${label}` : label;
+  };
   const group = () => groupFor(props.row);
   const ended = () => endedWithoutFinishing(props.row.session);
   const metadata = () =>
@@ -165,6 +170,11 @@ function DesktopRow(props: {
                   </span>
                 </Show>
               </Show>
+            </span>
+          </Show>
+          <Show when={group() !== "active" && props.row.session.endedAt != null}>
+            <span class="subagents-desktop__status">
+              {new Date(props.row.session.endedAt!).toLocaleString()}
             </span>
           </Show>
           <span class="sr-only">{metadata()}</span>
@@ -288,7 +298,12 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
     }
     return result;
   });
-  const visible = (group: Group) => families().filter(([root]) => groupFor(root) === group);
+  const visible = (group: Group) => {
+    const rows = families().filter(([root]) => groupFor(root) === group);
+    return group === "active" || group === "waiting"
+      ? rows
+      : rows.sort((a, b) => (b[0].session.endedAt ?? 0) - (a[0].session.endedAt ?? 0));
+  };
   const shownGroups = createMemo(() => groups.filter((group) => visible(group).length > 0));
   const open = (row: SubagentsPanelRow, source: HTMLButtonElement) => {
     setNavigation((draft) => {

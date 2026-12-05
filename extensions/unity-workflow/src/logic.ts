@@ -29,6 +29,7 @@ export type WorkflowState = {
   blockedReason?: string;
   commitSha?: string;
   buildId?: string;
+  buildSourceHead?: string;
   buildPath?: string;
   exeSha256?: string;
   compileVerified: boolean;
@@ -540,20 +541,20 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       }
       return null;
     case "EDITOR_VERIFIED":
-      if (
-        state.visualRequired &&
-        (!request.scenePath ||
-          !facts.sceneExists ||
-          !facts.screenshotNewerThanHead ||
-          !facts.headSha ||
-          facts.worktreeDirty ||
-          !(request.visualEvidence ?? request.interactionEvidence)?.trim())
-      ) {
-        return "Reopen the saved startup scene, commit the source, inspect a fresh Game View frame, and supply scenePath, screenshotPath and visualEvidence describing the requested elements.";
+      if (state.visualRequired) {
+        if (!request.scenePath || !facts.sceneExists)
+          return "EDITOR_VERIFIED: scenePath must identify an existing saved startup scene.";
+        if (!facts.headSha || facts.worktreeDirty)
+          return "EDITOR_VERIFIED: commit intended Assets, Packages and ProjectSettings first; inspect git status --short -- Assets Packages ProjectSettings.";
+        if (!(request.visualEvidence ?? request.interactionEvidence)?.trim())
+          return "EDITOR_VERIFIED: supply visualEvidence describing each requested visible element.";
       }
-      if (!facts.screenshotExists || !facts.screenshotNewerThanScene) {
-        return "A game_view screenshot newer than the scene is required.";
-      }
+      if (!facts.screenshotExists)
+        return "EDITOR_VERIFIED: screenshotPath must identify an existing screenshot inside the project.";
+      if (!facts.screenshotNewerThanScene)
+        return "EDITOR_VERIFIED: screenshot predates the saved scene; reopen it and capture a fresh Game View.";
+      if (state.visualRequired && !facts.screenshotNewerThanHead)
+        return "EDITOR_VERIFIED: screenshot predates the latest Unity source commit; capture a new Game View after committing, then retry with the new screenshotPath.";
       if (state.interactiveRequired) {
         if (
           !facts.headSha ||
@@ -596,7 +597,7 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
         return "Windows build requires a non-empty exe and its _Data directory.";
       }
       if (!facts.exeNewerThanCommit || !facts.exeSha256) {
-        return "The exe is older than the committed SHA or has no hash.";
+        return "BUILD_VERIFIED: EXE predates the latest Unity source commit or has no hash. Call unity_build_windows on the current verified source; do not register an older EXE.";
       }
       if (!facts.headSha || facts.worktreeDirty)
         return "Commit source changes before verifying the build.";
@@ -660,6 +661,7 @@ function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFact
     next.editorVerified = true;
     next.editorVerifiedHead = facts.headSha;
     next.verifiedScenePath = request.scenePath;
+    next.lastEditorFrame = request.screenshotPath;
     next.editorEvidence = request.visualEvidence ?? request.interactionEvidence;
     next.lastVisualObservation = [request.scenePath, request.screenshotPath, next.editorEvidence]
       .filter(Boolean)

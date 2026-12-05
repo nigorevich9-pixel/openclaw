@@ -191,6 +191,20 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         ? parseCompile(`${compileResult.stdout}\n${compileResult.stderr}`)
         : undefined;
       if (compileResult && compileResult.code !== 0 && compile) compile.failed = true;
+      if (stage === "BUILD_VERIFIED") {
+        const head = await gitHead(projectPath);
+        if (
+          !head ||
+          !state.buildSourceHead ||
+          !(await sameUnitySource(projectPath, state.buildSourceHead, head))
+        ) {
+          return jsonResult({
+            ok: false,
+            reason:
+              "BUILD_VERIFIED: the recorded build was not produced from the current Unity source. Call unity_build_windows on the current EDITOR_VERIFIED source; do not retry manual registration of the old build.",
+          });
+        }
+      }
       const buildProbe =
         stage === "BUILD_VERIFIED"
           ? await unity(projectPath, ["build", "status"], 30_000)
@@ -489,6 +503,7 @@ export function buildWindowsTool() {
       state.buildVerified = false;
       state.qaVerified = false;
       state.buildPath = outputExe;
+      state.buildSourceHead = startHead;
       state.buildId = undefined;
       state.exeSha256 = undefined;
       await saveState(state);
@@ -532,14 +547,12 @@ export function buildWindowsTool() {
         playerOk;
       const head = await gitHead(projectPath);
       const exeHash = ok ? await sha256File(outputExe) : undefined;
+      const endDirty = await gitDirty(projectPath);
+      const sameSource = Boolean(
+        head && (head === startHead || (await sameUnitySource(projectPath, startHead, head))),
+      );
       state.buildVerified = Boolean(
-        ok &&
-        status.id &&
-        exeHash &&
-        head &&
-        head === startHead &&
-        !startDirty &&
-        !(await gitDirty(projectPath)),
+        ok && status.id && exeHash && head && sameSource && !startDirty && !endDirty,
       );
       if (state.buildVerified) {
         state.stage = "BUILD_VERIFIED";
@@ -549,6 +562,7 @@ export function buildWindowsTool() {
         state.qaRejectionCount = 0;
         state.qaFrame = undefined;
         state.commitSha = head;
+        state.editorVerifiedHead = head;
         state.exeSha256 = exeHash;
         state.recoveryPending = false;
         state.buildSceneHashes = await sceneHashes(outputExe);
@@ -573,6 +587,9 @@ export function buildWindowsTool() {
         dataDir: dataDirForExe(outputExe),
         output: trim(statusText),
         warning: state.buildWarning,
+        sourceHeadAtStart: startHead,
+        sourceHeadAtEnd: head,
+        sourceDirtyAtEnd: endDirty,
         reason: state.buildVerified
           ? "Build verified. Give QA the exact outputExe in its original directory; do not relocate files."
           : !ok

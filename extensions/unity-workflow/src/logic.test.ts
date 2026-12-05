@@ -249,14 +249,13 @@ test("QA pass accepts a later non-source commit and still rejects Unity source d
   assert.equal(passed.ok, true, passed.reason);
   assert.equal(passed.state.qaVerified, true);
   assert.equal(passed.state.commitSha, "abc123");
-  assert.equal(
-    advance(
-      built.state,
-      request,
-      facts({ headSha: "source-changed", sourceMatchesBuildCommit: false }),
-    ).ok,
-    false,
+  const drifted = advance(
+    built.state,
+    request,
+    facts({ headSha: "source-changed", sourceMatchesBuildCommit: false }),
   );
+  assert.equal(drifted.ok, false);
+  assert.match(drifted.reason, /Do not checkout or reset/);
   assert.equal(
     advance(
       built.state,

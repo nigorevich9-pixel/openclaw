@@ -616,7 +616,7 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
         facts.worktreeDirty ||
         (facts.headSha !== state.commitSha && facts.sourceMatchesBuildCommit !== true)
       ) {
-        return "HEAD does not match the verified build SHA.";
+        return "Unity source at HEAD does not match the verified build. Do not checkout or reset the repository to the build commit. Rebuild from the current Assets, Packages and ProjectSettings.";
       }
       if (request.buildId && request.buildId !== state.buildId) return "QA buildId mismatch.";
       if (

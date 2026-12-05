@@ -227,6 +227,46 @@ test("five repeated deferred eval failures block only the failed operation", () 
   assert.equal(repeatBlockReason(state, "unity_build_windows"), null);
 });
 
+test("QA pass accepts a later non-source commit and still rejects Unity source drift", () => {
+  const built = advance(emptyState("game"), { stage: "BUILD_VERIFIED" }, facts());
+  assert.equal(built.ok, true);
+  const request = {
+    stage: "QA_PASSED" as const,
+    passed: true,
+    beforeScreenshot: "shot.png",
+    buildId: "build-1",
+  };
+  const passed = advance(
+    built.state,
+    request,
+    facts({
+      headSha: "progress-only",
+      sourceMatchesBuildCommit: true,
+      afterExists: false,
+      screenshotsDiffer: false,
+    }),
+  );
+  assert.equal(passed.ok, true, passed.reason);
+  assert.equal(passed.state.qaVerified, true);
+  assert.equal(passed.state.commitSha, "abc123");
+  assert.equal(
+    advance(
+      built.state,
+      request,
+      facts({ headSha: "source-changed", sourceMatchesBuildCommit: false }),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    advance(
+      built.state,
+      request,
+      facts({ headSha: "progress-only", sourceMatchesBuildCommit: true, worktreeDirty: true }),
+    ).ok,
+    false,
+  );
+});
+
 test("negative QA verdict for exact tested build survives README commit and rejects stale build ID", () => {
   const state = {
     ...emptyState("game"),

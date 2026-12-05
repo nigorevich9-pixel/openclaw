@@ -111,6 +111,8 @@ export type AdvanceFacts = {
   screenshotNewerThanHead?: boolean;
   playModeInvokesOnClick: boolean;
   headSha?: string;
+  /** True when Assets, Packages and ProjectSettings match the verified build commit. */
+  sourceMatchesBuildCommit?: boolean;
   worktreeDirty: boolean;
   exeExists: boolean;
   dataExists: boolean;
@@ -609,7 +611,11 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       if (!state.buildVerified || !facts.exeSha256 || facts.exeSha256 !== state.exeSha256) {
         return "The exe hash does not match the verified build.";
       }
-      if (facts.worktreeDirty || facts.headSha !== state.commitSha) {
+      // A later commit that does not change Assets, Packages, or ProjectSettings still matches the built player.
+      if (
+        facts.worktreeDirty ||
+        (facts.headSha !== state.commitSha && facts.sourceMatchesBuildCommit !== true)
+      ) {
         return "HEAD does not match the verified build SHA.";
       }
       if (request.buildId && request.buildId !== state.buildId) return "QA buildId mismatch.";

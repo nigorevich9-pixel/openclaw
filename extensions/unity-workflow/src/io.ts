@@ -299,6 +299,7 @@ export async function collectFacts(input: {
   exePath?: string;
   buildResult?: string;
   buildId?: string;
+  buildCommit?: string;
   compileErrors?: string[];
   compilationFailed?: boolean;
   testsPassed?: number;
@@ -351,6 +352,11 @@ export async function collectFacts(input: {
   const beforeMtime = before ? await fileMtime(before) : undefined;
   const afterMtime = after ? await fileMtime(after) : undefined;
   const exeMtime = exeStat?.mtimeMs;
+  const sourceMatchesBuildCommit =
+    input.buildCommit && head
+      ? head === input.buildCommit ||
+        (await sameUnitySource(input.projectPath, input.buildCommit, head))
+      : undefined;
   return {
     projectExists: await fileExists(input.projectPath),
     editorVersion,
@@ -372,6 +378,7 @@ export async function collectFacts(input: {
       shotMtime !== undefined && commitMs !== undefined && shotMtime >= commitMs,
     playModeInvokesOnClick: await findOnClickInvoke(input.projectPath),
     headSha: head,
+    sourceMatchesBuildCommit,
     worktreeDirty: dirty,
     exeExists,
     dataExists,

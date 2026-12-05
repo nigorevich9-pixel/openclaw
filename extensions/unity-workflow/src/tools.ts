@@ -53,7 +53,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
     name: "workflow_advance",
     label: "Workflow advance",
     description:
-      "Record evidence. Visual tasks require EDITOR_VERIFIED before build. For an incomplete frame record passed=false, scenePath, screenshotPath and defect. QA_FAILED records the tested buildId and defect independently of current HEAD. QA_PASSED requires fresh evidence.",
+      "Record evidence. Visual tasks require EDITOR_VERIFIED before build. For an incomplete frame record passed=false, scenePath, screenshotPath and defect. QA_FAILED records the tested buildId and defect independently of current HEAD. QA_PASSED requires fresh evidence for that build and accepts a later commit when Assets, Packages and ProjectSettings are unchanged.",
     parameters: Type.Object(
       {
         projectPath: Type.String(),
@@ -229,6 +229,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         exePath: state.buildPath,
         buildResult: build?.result,
         buildId: build?.id ?? state.buildId,
+        buildCommit: stage === "QA_PASSED" && !failed ? state.commitSha : undefined,
         compilationFailed: compile?.failed,
         compileErrors: compile?.errors,
       });

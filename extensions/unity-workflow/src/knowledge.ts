@@ -37,7 +37,23 @@ const rules: Array<[RegExp, string]> = [
 
 export function knowledgeAdvice(symptom: string, root = UNITY_KB): string {
   const matches = rules.filter(([pattern]) => pattern.test(symptom)).slice(0, 2);
-  const hits = matches.flatMap(([, relative]) => {
+  return articleExcerpts(
+    matches.map(([, relative]) => relative),
+    root,
+  );
+}
+
+export function developerRecipes(phase: "implementation" | "build", root = UNITY_KB): string {
+  return articleExcerpts(
+    phase === "build"
+      ? ["recipes/SCENE-SAVE-AND-BUILD.md"]
+      : ["recipes/2D-RENDERING-BLOCKS.md", "recipes/COUNTER-AND-TEXT.md"],
+    root,
+  );
+}
+
+function articleExcerpts(files: string[], root: string): string {
+  const hits = files.flatMap((relative) => {
     try {
       const article = readFileSync(path.join(root, relative), "utf8");
       return [`Source: ${relative}\n${article.slice(0, 3600)}`];
@@ -46,6 +62,6 @@ export function knowledgeAdvice(symptom: string, root = UNITY_KB): string {
     }
   });
   return hits.length
-    ? `Unity KB automatic retrieval (diagnostic candidates; verify against fresh evidence):\n${hits.join("\n\n")}`
+    ? `Unity KB automatic retrieval (verify against fresh evidence):\n${hits.join("\n\n")}`
     : "";
 }

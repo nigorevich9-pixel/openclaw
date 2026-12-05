@@ -293,6 +293,8 @@ export function publicState(state: WorkflowState) {
     editorVerified: state.editorVerified ?? false,
     interactiveRequired: state.interactiveRequired ?? false,
     editorVerifiedHead: state.editorVerifiedHead ?? null,
+    verifiedScenePath: state.verifiedScenePath ?? null,
+    lastVisualObservation: state.lastVisualObservation ?? null,
     qaFailed: state.qaFailed,
     failedBuild: state.failedBuild ?? null,
     buildWarning: state.buildWarning ?? null,
@@ -407,4 +409,42 @@ export function jsonResult(payload: unknown) {
 
 export function trim(value: string): string {
   return value.trim().slice(0, 4000);
+}
+
+export function stateSummary(state: WorkflowState | undefined): string {
+  if (!state) {
+    return [
+      "Unity workflow: no project is bound yet.",
+      "Record diagnostic evidence with workflow_advance when needed; do not force every stage.",
+      "Use unity_create_project, unity_execute_script, and unity_build_windows.",
+      "Do not treat a compaction summary as a successful build.",
+    ].join("\n");
+  }
+  return [
+    "Unity workflow state (authoritative; ignore conflicting summaries):",
+    `project: ${state.projectPath}`,
+    `stage: ${state.stage}; lifecycle: ${state.qaVerified ? "SUCCESS" : state.buildVerified ? "READY_FOR_QA" : state.stage === "BLOCKED" ? "BLOCKED" : "IN_PROGRESS"}`,
+    `compileVerified: ${state.compileVerified}`,
+    `buildVerified: ${state.buildVerified}`,
+    `qaVerified: ${state.qaVerified}`,
+    `buildId: ${state.buildId ?? "none"}`,
+    `commitSha: ${state.commitSha ?? "none"}`,
+    `exeSha256: ${state.exeSha256 ?? "none"}`,
+    `buildPath: ${state.buildPath ?? "none"}`,
+    `lastError: ${state.lastError ?? "none"}`,
+    state.lastError ? `Recovery hint: ${failureHint(state.lastError)}` : "",
+    `failedFile: ${state.failedFile ?? "none"}`,
+    `consecutiveFailures: ${state.consecutiveFailures}`,
+    state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
+    `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
+    `last meaningful progress: ${state.developerLastProgress ?? "unknown"}; milestones: ${state.developerMilestones?.join(", ") ?? "none"}`,
+    `visual self-test required: ${state.visualRequired || state.interactiveRequired || false}; input required: ${state.interactiveRequired ?? false}; verified HEAD: ${state.editorVerifiedHead ?? "none"}`,
+    state.buildWarning ?? "",
+    `last child outcome: ${state.lastChildOutcome ?? "none"}`,
+    state.recoveryPending
+      ? "RECOVERY: call workflow_inspect. If no build exists, reassign only missing work to Developer; if a build exists, inspect or send to QA. Manager must not implement source changes."
+      : "",
+    "Record EDITOR_VERIFIED for static visual and interactive builds. Verify only requested criteria.",
+    "A missing exe means the build did not succeed. Never return NO_REPLY while the assigned task is unfinished and no child is active. Final report must copy the exact state buildPath, buildId, commitSha and exeSha256 after QA_PASSED.",
+  ].join("\n");
 }

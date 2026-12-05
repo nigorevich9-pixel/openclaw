@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { interactionRequirements, sameSceneHashes } from "./evidence.ts";
+import { hasVisualCriteria, interactionRequirements, sameSceneHashes } from "./evidence.ts";
 
-test("only requested interaction requires editor self-test", () => {
+test("only requested interaction requires input evidence", () => {
   assert.deepEqual(interactionRequirements("- [ ] Clicking any shape increments the score by 1."), {
     interactiveRequired: true,
     scoreRequired: true,
@@ -34,4 +34,15 @@ test("generic score increments are not assumed to be plus one", () => {
     interactionRequirements("Interaction required: yes\nClicking increases score by 10."),
     { interactiveRequired: true, scoreRequired: false },
   );
+});
+
+test("static visual acceptance can require a frame without requiring clicks", () => {
+  for (const criteria of [
+    "Exactly three shapes on a light background. No clicks.",
+    "На экране видны фигуры. Надпись «Счёт: 0».",
+    "Visual verification required: yes",
+  ]) {
+    assert.equal(hasVisualCriteria(criteria), true);
+  }
+  assert.equal(hasVisualCriteria("Compile and run the serialization tests."), false);
 });

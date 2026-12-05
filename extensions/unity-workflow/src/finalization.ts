@@ -46,7 +46,7 @@ export function finalizationDecision(
   }
   const normalize = (s: string) => s.replace(/\\+/g, "/").toLowerCase();
   const buildPath = normalize(state.buildPath);
-  const references = normalize(candidate).match(/[a-z]:\/[^`\r\n"<>]*?\.exe\b/g) ?? [];
+  const references: string[] = normalize(candidate).match(/[a-z]:\/[^`\r\n"<>]*?\.exe\b/g) ?? [];
   if (!references.includes(buildPath) || references.some((ref) => ref !== buildPath)) {
     return {
       action: "revise" as const,

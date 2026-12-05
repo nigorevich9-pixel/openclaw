@@ -25,6 +25,16 @@ export function interactionRequirements(criteria: string): {
   return { interactiveRequired, scoreRequired: interactiveRequired && scoreRequired };
 }
 
+export function hasVisualCriteria(criteria: string): boolean {
+  const marker = criteria.match(/^\s*Visual verification required:\s*(yes|no)\s*$/im);
+  if (marker) {
+    return marker[1]?.toLowerCase() === "yes";
+  }
+  return /\b(?:visual|visible|display|render|screen|shapes?|sprite|camera|canvas|UI|HUD|background|game view)\b|визуал|видим|виден|видна|видны|отображ|надпис|фигур|экран|интерфейс/i.test(
+    criteria,
+  );
+}
+
 export async function sceneHashes(exe: string): Promise<Record<string, string>> {
   const dir = dataDirForExe(exe);
   const files = (await readdir(dir).catch(() => []))

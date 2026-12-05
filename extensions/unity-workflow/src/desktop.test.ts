@@ -130,7 +130,9 @@ test("the desktop node is a connected local windows node, preferring a Unity nam
     },
   ]);
   assert.deepEqual(picked, { nodeId: "desk" });
-  assert.match(pickDesktopNode([])?.error ?? "", /No desktop node/);
+  const missing = pickDesktopNode([]);
+  assert.ok("error" in missing);
+  assert.match(missing.error, /No desktop node/);
 });
 
 test("opening from session 0 is moved to the node and the off-screen editor is stopped", async () => {

@@ -342,6 +342,8 @@ export async function collectFacts(input: {
       sceneMtime !== undefined &&
       shotMtime !== undefined &&
       shotMtime >= sceneMtime,
+    screenshotNewerThanHead:
+      shotMtime !== undefined && commitMs !== undefined && shotMtime >= commitMs,
     playModeInvokesOnClick: await findOnClickInvoke(input.projectPath),
     headSha: head,
     worktreeDirty: dirty,

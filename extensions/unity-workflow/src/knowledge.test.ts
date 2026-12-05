@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { knowledgeAdvice } from "./knowledge.ts";
+import { developerRecipes, knowledgeAdvice } from "./knowledge.ts";
 
 test("automatic knowledge retrieval prioritizes specific runtime causes and handles absent files", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "unity-kb-"));
@@ -20,4 +20,14 @@ test("automatic knowledge retrieval prioritizes specific runtime causes and hand
   assert.match(knowledgeAdvice("error CS0136", root), /Inspect first C# error/);
   assert.equal(knowledgeAdvice("unrelated successful operation", root), "");
   assert.equal(knowledgeAdvice("PROJECT_ALREADY_EXISTS", root), "");
+});
+
+test("developer receives phase recipes without an error trigger", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "unity-phase-"));
+  mkdirSync(path.join(root, "recipes"));
+  for (const name of ["2D-RENDERING-BLOCKS", "COUNTER-AND-TEXT", "SCENE-SAVE-AND-BUILD"]) {
+    writeFileSync(path.join(root, "recipes", name + ".md"), name);
+  }
+  assert.match(developerRecipes("implementation", root), /COUNTER-AND-TEXT/);
+  assert.match(developerRecipes("build", root), /SCENE-SAVE-AND-BUILD/);
 });

@@ -2,7 +2,12 @@ import { appendFile, mkdir, readFile, readdir, rmdir, stat, writeFile } from "no
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
-import { interactionRequirements, sceneHashes, sameSceneHashes } from "./evidence.js";
+import {
+  hasVisualCriteria,
+  interactionRequirements,
+  sceneHashes,
+  sameSceneHashes,
+} from "./evidence.js";
 import { approvedBuildReceipt } from "./finalization.js";
 import {
   collectFacts,
@@ -19,8 +24,10 @@ import {
   workflowDir,
   readEditorVersion,
 } from "./io.js";
-import { knowledgeAdvice } from "./knowledge.js";
+import { developerRecipes, knowledgeAdvice } from "./knowledge.js";
 import { advance, clearAfterCompile, markDeveloperProgress } from "./logic.js";
+import { playerFrameMatches } from "./player-frame.js";
+import { startupSceneError } from "./startup-scene.js";
 import {
   canPersist,
   enclosingUnityProject,
@@ -44,7 +51,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
     name: "workflow_advance",
     label: "Workflow advance",
     description:
-      "Record evidence. Interactive tasks require EDITOR_VERIFIED before build. QA_FAILED records the tested buildId and defect independently of current HEAD. QA_PASSED requires fresh evidence.",
+      "Record evidence. Visual tasks require EDITOR_VERIFIED before build. For an incomplete frame record passed=false, scenePath, screenshotPath and defect. QA_FAILED records the tested buildId and defect independently of current HEAD. QA_PASSED requires fresh evidence.",
     parameters: Type.Object(
       {
         projectPath: Type.String(),
@@ -59,6 +66,11 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           Type.Literal("QA_FAILED"),
         ]),
         buildId: Type.Optional(Type.String()),
+        visualEvidence: Type.Optional(
+          Type.String({
+            description: "What the inspected Game View shows for each visual criterion.",
+          }),
+        ),
         interactionEvidence: Type.Optional(Type.String()),
         scenePath: Type.Optional(Type.String()),
         scriptPath: Type.Optional(Type.String()),
@@ -111,17 +123,44 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         });
       }
       const state = await loadState(projectPath);
-      Object.assign(
-        state,
-        interactionRequirements(
-          await readFile(
-            path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
-            "utf8",
-          ).catch(() => ""),
-        ),
-      );
+      const criteria = await readFile(
+        path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
+        "utf8",
+      ).catch(() => "");
+      Object.assign(state, interactionRequirements(criteria), {
+        visualRequired: hasVisualCriteria(criteria),
+      });
+      if (
+        (state.visualRequired || state.interactiveRequired) &&
+        params.passed !== false &&
+        (stage === "EDITOR_VERIFIED" || stage === "BUILD_VERIFIED")
+      ) {
+        const problem = await startupSceneError(
+          projectPath,
+          stage === "EDITOR_VERIFIED" ? stringValue(params.scenePath) : state.verifiedScenePath,
+          stage === "EDITOR_VERIFIED",
+        );
+        if (problem) {
+          return jsonResult({ ok: false, reason: problem, recipe: developerRecipes("build") });
+        }
+      }
       if (stage === "QA_PASSED" && !stringValue(params.buildId))
         return jsonResult({ ok: false, reason: "QA verdict requires exact tested buildId." });
+      if (stage === "QA_PASSED" && !failed) {
+        const frames = [stringValue(params.beforeScreenshot)];
+        if (state.interactiveRequired || params.afterScreenshot) {
+          frames.push(stringValue(params.afterScreenshot));
+        }
+        for (const frame of frames) {
+          if (!(await playerFrameMatches(projectPath, frame, state.buildPath, state.exeSha256))) {
+            return jsonResult({
+              ok: false,
+              reason:
+                "Capture the assigned Player with Launch-WindowsGame.ps1 -OutDir <project>/Logs/QA. Use -Action capture -ManifestPath for fresh frames, inspect each image, and supply its path alongside the .capture.json file.",
+            });
+          }
+        }
+      }
       const compileResult =
         stage === "COMPILED"
           ? await unity(projectPath, ["script", "recompile_status"], 30_000)
@@ -171,6 +210,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           passed: failed ? false : typeof params.passed === "boolean" ? params.passed : undefined,
           buildId: stringValue(params.buildId),
           interactionEvidence: stringValue(params.interactionEvidence),
+          visualEvidence: stringValue(params.visualEvidence),
           defect:
             stringValue(params.defect) && playerLog
               ? `${stringValue(params.defect)}\nPlayer.log: ${playerLog.slice(0, 3000)}`
@@ -361,7 +401,9 @@ export function buildWindowsTool() {
         path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
         "utf8",
       ).catch(() => "");
-      Object.assign(state, interactionRequirements(criteria));
+      Object.assign(state, interactionRequirements(criteria), {
+        visualRequired: hasVisualCriteria(criteria),
+      });
       const compileStatus = await unity(projectPath, ["script", "recompile_status"], 30_000);
       const compile = parseCompile(`${compileStatus.stdout}\n${compileStatus.stderr}`);
       if (compileStatus.code !== 0 || compile.failed) {
@@ -386,15 +428,17 @@ export function buildWindowsTool() {
             "Commit intended Assets, Packages and ProjectSettings before building. Then call unity_build_windows again.",
         });
       }
-      if (
-        state.interactiveRequired &&
-        (!state.editorVerified || state.editorVerifiedHead !== startHead)
-      )
-        return jsonResult({
-          ok: false,
-          reason:
-            "Interactive criteria require EDITOR_VERIFIED on this clean committed HEAD: actual Play Mode input, fresh before/after screenshots, interactionEvidence and score if requested. Do not build until verified.",
-        });
+      if (state.visualRequired || state.interactiveRequired) {
+        const problem =
+          !state.editorVerified ||
+          state.editorVerifiedHead !== startHead ||
+          !state.verifiedScenePath
+            ? "Commit source and record EDITOR_VERIFIED: reopen saved startup scene, inspect a fresh Game View, supply scenePath, screenshotPath and visualEvidence. For interactive tasks include input evidence."
+            : await startupSceneError(projectPath, state.verifiedScenePath, false);
+        if (problem) {
+          return jsonResult({ ok: false, reason: problem, recipe: developerRecipes("build") });
+        }
+      }
       const previousHashes = state.buildSceneHashes;
       const previousFailed = state.qaFailed;
       const outputExe = resolveInside(

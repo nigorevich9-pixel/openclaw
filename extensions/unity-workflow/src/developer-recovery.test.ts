@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { developerRecoveryContext, reconcileDeveloperList } from "./developer-recovery.ts";
+import { developerRecoveryContext, reconcileChildList } from "./developer-recovery.ts";
 import { emptyState } from "./logic.ts";
 
 test("a killed registry child with no session-entry status releases exactly its binding", () => {
@@ -20,23 +20,23 @@ test("a killed registry child with no session-entry status releases exactly its 
     active: [],
     recent: [row],
   };
-  const recovered = reconcileDeveloperList(state, { details: data });
+  const recovered = reconcileChildList(state, { details: data });
   assert.ok(recovered);
   assert.equal(recovered.developerSessionKey, undefined);
   assert.equal(recovered.recoveryPending, true);
   assert.match(developerRecoveryContext(recovered), /Pipeline stalled/);
-  assert.equal(reconcileDeveloperList(state, { details: { ...data, active: [row] } }), undefined);
+  assert.equal(reconcileChildList(state, { details: { ...data, active: [row] } }), undefined);
   assert.equal(
-    reconcileDeveloperList(state, { details: { ...data, recent: [{ ...row, runId: "old" }] } }),
+    reconcileChildList(state, { details: { ...data, recent: [{ ...row, runId: "old" }] } }),
     undefined,
   );
   assert.equal(
-    reconcileDeveloperList(state, { details: { ...data, requesterSessionKey: "other" } }),
+    reconcileChildList(state, { details: { ...data, requesterSessionKey: "other" } }),
     undefined,
   );
-  assert.equal(reconcileDeveloperList(state, { details: { ...data, recent: [] } }), undefined);
+  assert.equal(reconcileChildList(state, { details: { ...data, recent: [] } }), undefined);
   assert.equal(
-    reconcileDeveloperList(state, { result: { content: [{ text: JSON.stringify(data) }] } })
+    reconcileChildList(state, { result: { content: [{ text: JSON.stringify(data) }] } })
       ?.lastChildOutcome,
     "killed",
   );
@@ -65,5 +65,26 @@ test("deferred dispatch envelope retains the exact registry result", () => {
       },
     ],
   };
-  assert.equal(reconcileDeveloperList(state, wrapped)?.lastChildOutcome, "killed");
+  assert.equal(reconcileChildList(state, wrapped)?.lastChildOutcome, "killed");
+});
+
+test("a terminal QA run releases its slot even while delivery is pending", () => {
+  const state = {
+    ...emptyState("game"),
+    managerSessionKey: "manager",
+    qaSessionKey: "qa",
+    qaRunId: "run",
+  };
+  const row = { sessionKey: "qa", runId: "run", status: "failed", deliveryStatus: "pending" };
+  const data = {
+    action: "list",
+    status: "ok",
+    requesterSessionKey: "manager",
+    recent: [row],
+    active: [],
+  };
+  assert.equal(reconcileChildList(state, { details: data })?.qaSessionKey, undefined);
+  assert.ok(reconcileChildList(state, { details: data }));
+  assert.equal(reconcileChildList(state, { details: { ...data, active: [row] } }), undefined);
+  assert.equal(reconcileChildList({ ...state, qaRunId: "new" }, { details: data }), undefined);
 });

@@ -9,9 +9,10 @@ import {
 } from "./src/desktop.js";
 import {
   developerRecoveryContext,
-  reconcileDeveloperList,
+  reconcileChildList,
   terminalDeveloper,
 } from "./src/developer-recovery.js";
+import { hasVisualCriteria } from "./src/evidence.js";
 import { finalizationDecision, recoveryInstruction } from "./src/finalization.js";
 import {
   bindSession,
@@ -22,7 +23,7 @@ import {
   saveState,
   workflowDir,
 } from "./src/io.js";
-import { knowledgeAdvice } from "./src/knowledge.js";
+import { developerRecipes, knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
   clearAfterCompile,
@@ -33,7 +34,6 @@ import {
   observeFailure,
   repeatBlockReason,
   spawnBlockReason,
-  stateSummary,
 } from "./src/logic.js";
 import { managerBlockReason } from "./src/manager-policy.js";
 import {
@@ -47,6 +47,7 @@ import {
   requestedUnityRoot,
   shellCommand,
   spawnOf,
+  stateSummary,
   stringValue,
   textOf,
   wake,
@@ -87,6 +88,11 @@ export default definePluginEntry({
       ).catch((error) =>
         api.logger.warn(`unity-workflow lifecycle receipt failed: ${String(error)}`),
       );
+      if (event.agentId === "qa") {
+        const state = await loadState(projectPath);
+        state.qaRunId = event.runId;
+        await saveState(state);
+      }
       if (event.agentId === "developer") {
         const state = await loadState(projectPath);
         state.developerRunId = event.runId;
@@ -118,7 +124,11 @@ export default definePluginEntry({
         await saveState(released);
         // Core delivers the completion event; the next prompt requires reconciliation.
       }
-      if (state.qaSessionKey === event.targetSessionKey) {
+      if (
+        state.qaSessionKey === event.targetSessionKey &&
+        (!event.runId || !state.qaRunId || event.runId === state.qaRunId)
+      ) {
+        state.qaRunId = undefined;
         state.qaSessionKey = undefined;
         await saveState(state);
       }
@@ -341,11 +351,15 @@ export default definePluginEntry({
           }
           // Reconcile persisted status as well as hooks; this also repairs bindings
           // left over after a Gateway restart or a lost terminal event.
-          if (stateForSpawn?.developerSessionKey) {
+          for (const role of ["developer", "qa"] as const) {
+            const key = stateForSpawn?.[`${role}SessionKey`];
+            if (!key || !stateForSpawn) {
+              continue;
+            }
             try {
               const entry = await api.runtime.agent.session.getSessionEntryAsync({
-                agentId: "developer",
-                sessionKey: stateForSpawn.developerSessionKey,
+                agentId: role,
+                sessionKey: key,
                 readConsistency: "latest",
               });
               if (
@@ -354,7 +368,9 @@ export default definePluginEntry({
               ) {
                 Object.assign(
                   stateForSpawn,
-                  terminalDeveloper(stateForSpawn, stateForSpawn.developerSessionKey, entry.status),
+                  role === "qa"
+                    ? { qaSessionKey: undefined, qaRunId: undefined }
+                    : terminalDeveloper(stateForSpawn, key, entry.status),
                 );
                 await saveState(stateForSpawn);
               }
@@ -413,6 +429,13 @@ export default definePluginEntry({
               spawn.task,
               [
                 context,
+                spawn.agentId === "developer" && hasVisualCriteria(criteria)
+                  ? developerRecipes("implementation")
+                  : "",
+                spawn.agentId === "developer" ? developerRecipes("build") : "",
+                spawn.agentId === "developer"
+                  ? "At each visual check record workflow_advance EDITOR_VERIFIED with scenePath and screenshotPath. For an incomplete frame send passed=false and defect immediately. On success describe every visible criterion in visualEvidence."
+                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Launch with -OutDir <project>/Logs/QA. After the splash or a failed capture use -Action capture -ManifestPath on the same node, then inspect the returned frame.",
                 "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
                 spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
                 recoveryHistory
@@ -482,7 +505,7 @@ export default definePluginEntry({
             /(?:^|[:/])subagents$/.test(stringValue(event.params.id) ?? "")))
       ) {
         const state = await loadState(projectPath);
-        const released = reconcileDeveloperList(state, event.result);
+        const released = reconcileChildList(state, event.result);
         if (released) await saveState(released);
       }
       const text = `${textOf(event.result)}\n${event.error ?? ""}`;
@@ -493,6 +516,12 @@ export default definePluginEntry({
         const state = await loadState(projectPath);
         if (state.developerSessionKey === ctx.sessionKey) {
           state.developerLastActivity = new Date().toISOString();
+          if (event.toolName === "view_image" && !event.error && /loaded .*image/i.test(text)) {
+            const frame = stringValue(event.params.path);
+            if (frame) {
+              state.lastEditorFrame = frame;
+            }
+          }
           const created =
             /(?:^|:)unity_create_project$/.test(event.toolName) ||
             (event.toolName === "dispatch_action" &&

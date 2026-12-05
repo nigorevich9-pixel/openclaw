@@ -23,7 +23,7 @@ export function terminalDeveloper(
 }
 
 // The subagent registry, unlike the conversation entry, reports killed/yielded runs.
-export function reconcileDeveloperList(
+export function reconcileChildList(
   state: WorkflowState,
   result: unknown,
 ): WorkflowState | undefined {
@@ -53,27 +53,38 @@ export function reconcileDeveloperList(
     !Array.isArray(data.recent)
   )
     return;
-  const same = (row: unknown) => recordValue(row)?.sessionKey === state.developerSessionKey;
-  if (!state.developerSessionKey || data.active.some(same)) return;
-  const terminal = data.recent
-    .map(recordValue)
-    .find(
-      (row) =>
-        row &&
-        same(row) &&
-        ["done", "failed", "interrupted", "killed", "timeout"].includes(String(row.status)) &&
-        (!state.developerRunId || row.runId === state.developerRunId),
-    );
-  if (!terminal) return;
-  return terminalDeveloper(
-    state,
-    state.developerSessionKey,
-    String(terminal.status),
-    typeof terminal.runId === "string" ? terminal.runId : undefined,
-  );
+  let updated: WorkflowState | undefined;
+  for (const role of ["qa", "developer"] as const) {
+    const key = state[`${role}SessionKey`];
+    const run = state[`${role}RunId`];
+    const same = (value: unknown) => recordValue(value)?.sessionKey === key;
+    if (!key || data.active.some(same)) {
+      continue;
+    }
+    const terminal = data.recent
+      .map(recordValue)
+      .find(
+        (row) =>
+          row &&
+          same(row) &&
+          ["done", "failed", "error", "interrupted", "killed", "timeout"].includes(
+            String(row.status),
+          ) &&
+          (!run || row.runId === run),
+      );
+    if (!terminal) {
+      continue;
+    }
+    const current: WorkflowState = updated ?? state;
+    updated =
+      role === "qa"
+        ? { ...current, qaSessionKey: undefined, qaRunId: undefined }
+        : terminalDeveloper(current, key, String(terminal.status), run);
+  }
+  return updated;
 }
 
 export function developerRecoveryContext(state: WorkflowState | undefined): string {
   if (!state?.lastChildOutcome && !state?.developerStallReason) return "";
-  return `Previous Developer outcome: ${state.lastChildOutcome ?? "unknown"}. ${state.developerStallReason ?? ""} Last recorded error: ${state.lastError ?? "none"}. Failed build: ${state.failedBuild?.id ?? "none"} at ${state.failedBuild?.path ?? "none"}. ${state.failedBuild?.defect ?? ""} Read TASK_PROGRESS.md for previous hypotheses; do not repeat an ineffective fix. Resume existing work, not project creation. Inspect pending processes, logs and Pipeline; use the interactive Local-Unity-QA-User node for GUI. Try a changed strategy, not the same failed launch.`;
+  return `Previous Developer outcome: ${state.lastChildOutcome ?? "unknown"}. ${state.developerStallReason ?? ""} Last visual observation: ${state.lastVisualObservation ?? "none recorded"}. Last inspected image: ${state.lastEditorFrame ?? "none recorded"}. Last recorded error: ${state.lastError ?? "none"}. Failed build: ${state.failedBuild?.id ?? "none"} at ${state.failedBuild?.path ?? "none"}. ${state.failedBuild?.defect ?? ""} Read TASK_PROGRESS.md for previous hypotheses; do not repeat an ineffective fix. Resume existing work, not project creation. Inspect pending processes, logs and Pipeline; use the interactive Local-Unity-QA-User node for GUI. Try a changed strategy, not the same failed launch.`;
 }

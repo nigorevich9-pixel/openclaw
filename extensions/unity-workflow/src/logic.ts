@@ -47,6 +47,11 @@ export type WorkflowState = {
   developerLastActivity?: string;
   developerLastProgress?: string;
   developerMilestones?: string[];
+  visualRequired?: boolean;
+  verifiedScenePath?: string;
+  lastVisualObservation?: string;
+  lastEditorFrame?: string;
+  qaRunId?: string;
   interactiveRequired?: boolean;
   scoreRequired?: boolean;
   editorVerifiedHead?: string;
@@ -82,6 +87,7 @@ export type AdvanceRequest = {
   defect?: string;
   buildId?: string;
   interactionEvidence?: string;
+  visualEvidence?: string;
 };
 
 export type AdvanceFacts = {
@@ -97,6 +103,7 @@ export type AdvanceFacts = {
   testsFailed: number;
   screenshotExists: boolean;
   screenshotNewerThanScene: boolean;
+  screenshotNewerThanHead?: boolean;
   playModeInvokesOnClick: boolean;
   headSha?: string;
   worktreeDirty: boolean;
@@ -429,6 +436,29 @@ export function advance(
   request: AdvanceRequest,
   facts: AdvanceFacts,
 ): { ok: boolean; state: WorkflowState; reason: string; wake?: "developer" | "qa" | "manager" } {
+  if (request.stage === "EDITOR_VERIFIED" && request.passed === false) {
+    if (!request.defect?.trim() || !facts.screenshotExists || !facts.sceneExists) {
+      return {
+        ok: false,
+        state,
+        reason: "Record the observed defect, scenePath and screenshotPath.",
+      };
+    }
+    const lastVisualObservation = `${request.scenePath} | ${request.screenshotPath} | ${request.defect.slice(0, 1200)}`;
+    return {
+      ok: true,
+      reason: "Visual defect recorded; fix and inspect a new frame.",
+      state: touch({
+        ...state,
+        stage: "IMPLEMENTED",
+        editorVerified: false,
+        editorVerifiedHead: undefined,
+        buildVerified: false,
+        qaVerified: false,
+        lastVisualObservation,
+      }),
+    };
+  }
   if (request.passed === false && ["QA_PASSED", "BUILD_VERIFIED"].includes(request.stage)) {
     const defect = request.defect?.trim();
     if (!defect) {
@@ -504,6 +534,17 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       }
       return null;
     case "EDITOR_VERIFIED":
+      if (
+        state.visualRequired &&
+        (!request.scenePath ||
+          !facts.sceneExists ||
+          !facts.screenshotNewerThanHead ||
+          !facts.headSha ||
+          facts.worktreeDirty ||
+          !(request.visualEvidence ?? request.interactionEvidence)?.trim())
+      ) {
+        return "Reopen the saved startup scene, commit the source, inspect a fresh Game View frame, and supply scenePath, screenshotPath and visualEvidence describing the requested elements.";
+      }
       if (!facts.screenshotExists || !facts.screenshotNewerThanScene) {
         return "A game_view screenshot newer than the scene is required.";
       }
@@ -535,10 +576,13 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       return null;
     case "BUILD_VERIFIED":
       if (
-        state.interactiveRequired &&
-        (!state.editorVerified || state.editorVerifiedHead !== facts.headSha)
-      )
-        return "Interactive self-test required for this committed source before build.";
+        (state.visualRequired || state.interactiveRequired) &&
+        (!state.editorVerified ||
+          state.editorVerifiedHead !== facts.headSha ||
+          (state.visualRequired && !state.verifiedScenePath))
+      ) {
+        return "EDITOR_VERIFIED required for the saved startup scene on this commit before build.";
+      }
       if (facts.buildResult !== "Succeeded") {
         return `Build result is ${facts.buildResult ?? "missing"}, not Succeeded.`;
       }
@@ -609,7 +653,11 @@ function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFact
   if (request.stage === "EDITOR_VERIFIED") {
     next.editorVerified = true;
     next.editorVerifiedHead = facts.headSha;
-    next.editorEvidence = request.interactionEvidence;
+    next.verifiedScenePath = request.scenePath;
+    next.editorEvidence = request.visualEvidence ?? request.interactionEvidence;
+    next.lastVisualObservation = [request.scenePath, request.screenshotPath, next.editorEvidence]
+      .filter(Boolean)
+      .join(" | ");
   }
   if (request.stage === "COMMITTED" && facts.headSha) {
     next.commitSha = facts.headSha;
@@ -651,42 +699,4 @@ export function markDeveloperProgress(state: WorkflowState, milestone: string): 
     developerLastProgress: new Date().toISOString(),
     developerMilestones: [...(state.developerMilestones ?? []), milestone],
   };
-}
-
-export function stateSummary(state: WorkflowState | undefined): string {
-  if (!state) {
-    return [
-      "Unity workflow: no project is bound yet.",
-      "Record diagnostic evidence with workflow_advance when needed; do not force every stage.",
-      "Use unity_create_project, unity_execute_script, and unity_build_windows.",
-      "Do not treat a compaction summary as a successful build.",
-    ].join("\n");
-  }
-  return [
-    "Unity workflow state (authoritative; ignore conflicting summaries):",
-    `project: ${state.projectPath}`,
-    `stage: ${state.stage}; lifecycle: ${state.qaVerified ? "SUCCESS" : state.buildVerified ? "READY_FOR_QA" : state.stage === "BLOCKED" ? "BLOCKED" : "IN_PROGRESS"}`,
-    `compileVerified: ${state.compileVerified}`,
-    `buildVerified: ${state.buildVerified}`,
-    `qaVerified: ${state.qaVerified}`,
-    `buildId: ${state.buildId ?? "none"}`,
-    `commitSha: ${state.commitSha ?? "none"}`,
-    `exeSha256: ${state.exeSha256 ?? "none"}`,
-    `buildPath: ${state.buildPath ?? "none"}`,
-    `lastError: ${state.lastError ?? "none"}`,
-    state.lastError ? `Recovery hint: ${failureHint(state.lastError)}` : "",
-    `failedFile: ${state.failedFile ?? "none"}`,
-    `consecutiveFailures: ${state.consecutiveFailures}`,
-    state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
-    `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,
-    `last meaningful progress: ${state.developerLastProgress ?? "unknown"}; milestones: ${state.developerMilestones?.join(", ") ?? "none"}`,
-    `interactive self-test required: ${state.interactiveRequired ?? false}; verified HEAD: ${state.editorVerifiedHead ?? "none"}`,
-    state.buildWarning ?? "",
-    `last child outcome: ${state.lastChildOutcome ?? "none"}`,
-    state.recoveryPending
-      ? "RECOVERY: call workflow_inspect. If no build exists, reassign only missing work to Developer; if a build exists, inspect or send to QA. Manager must not implement source changes."
-      : "",
-    "Diagnostic stages are optional except EDITOR_VERIFIED for interactive builds. Verify only requested criteria.",
-    "A missing exe means the build did not succeed. Never return NO_REPLY while the assigned task is unfinished and no child is active. Final report must copy the exact state buildPath, buildId, commitSha and exeSha256 after QA_PASSED.",
-  ].join("\n");
 }

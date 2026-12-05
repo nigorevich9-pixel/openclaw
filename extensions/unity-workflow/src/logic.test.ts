@@ -79,6 +79,7 @@ test("the fifth identical compiler error escalates but permits diagnostic recove
   assert.equal(blocked, true);
   assert.equal(state.stage, "BLOCKED");
   assert.equal(repeatBlockReason(state, "exec", "unity command script recompile_status"), null);
+  assert.ok(state.blockedReason);
   assert.equal(observeFailure("exec", state.blockedReason), null);
   assert.equal(clearFixedBlocks(state, { [failure.file]: 11 }).stage, "NEW");
   const recovered = advance(state, { stage: "COMPILED" }, facts());
@@ -192,7 +193,7 @@ test("clean compile clears stale nameless blocks", () => {
 });
 
 test("nightly errors are recognized and carry concrete recipes", () => {
-  const cases = [
+  const cases: Array<[string, string]> = [
     ["Error: EDITOR_NOT_READY", "EDITOR_NOT_READY"],
     ["Error: Pipeline instance not found", "PIPELINE_UNAVAILABLE"],
     ["error: script eval did not complete within its 120 s timeout", "SCRIPT_TIMEOUT"],
@@ -281,4 +282,30 @@ test("interactive build requires fresh committed editor evidence, and QA cannot 
     advance(built.state, { ...request, stage: "QA_PASSED", passed: true }, facts()).ok,
     true,
   );
+});
+
+test("a static visual build requires the checked scene and screenshot from this HEAD", () => {
+  const state = { ...emptyState("game"), visualRequired: true };
+  const request = {
+    stage: "EDITOR_VERIFIED" as const,
+    scenePath: "Assets/Main.unity",
+    screenshotPath: "Logs/game.png",
+    visualEvidence: "Red square and title visible",
+  };
+  assert.equal(advance(state, { stage: "BUILD_VERIFIED" }, facts()).ok, false);
+  assert.equal(advance(state, request, facts({ screenshotNewerThanHead: false })).ok, false);
+  const observed = advance(state, request, facts({ screenshotNewerThanHead: true }));
+  assert.equal(observed.ok, true);
+  assert.equal(advance(observed.state, { stage: "BUILD_VERIFIED" }, facts()).ok, true);
+  assert.equal(
+    advance(observed.state, { stage: "BUILD_VERIFIED" }, facts({ headSha: "other" })).ok,
+    false,
+  );
+  const failed = advance(
+    observed.state,
+    { ...request, passed: false, defect: "Missing title" },
+    facts(),
+  );
+  assert.equal(failed.state.editorVerified, false);
+  assert.match(failed.state.lastVisualObservation ?? "", /Missing title/);
 });

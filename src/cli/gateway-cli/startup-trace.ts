@@ -1,6 +1,7 @@
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { withDiagnosticPhase } from "../../logging/diagnostic-phase.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
+import { beginGatewayStartupProgress } from "../startup-progress.js";
 import { recordGatewayBootstrapStep } from "../startup-trace.js";
 
 type Awaitable<T> = T | Promise<T>;
@@ -21,9 +22,19 @@ export function createGatewayCliStartupTrace(log: Pick<SubsystemLogger, "info">)
   const startMeasure = <T>(name: string, run: () => Awaitable<T>) => {
     const before = performance.now();
     let completedAt = before;
-    const result = withDiagnosticPhase(name, run).finally(() => {
-      completedAt = performance.now();
-    });
+    const finishProgress = beginGatewayStartupProgress(name);
+    const result = withDiagnosticPhase(name, run).then(
+      (value) => {
+        completedAt = performance.now();
+        finishProgress(true);
+        return value;
+      },
+      (error: unknown) => {
+        completedAt = performance.now();
+        finishProgress(false);
+        throw error;
+      },
+    );
     // Attach both outcomes immediately so callers can finish terminal UI before
     // consuming or rethrowing the measured result without an unhandled rejection.
     const settled = result.then(

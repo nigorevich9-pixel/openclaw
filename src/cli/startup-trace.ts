@@ -10,6 +10,7 @@ import {
   UPDATE_CANARY_PROGRESS_PREFIX,
 } from "../infra/update-candidate-canary-progress.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
+import { beginGatewayStartupProgress } from "./startup-progress.js";
 
 type GatewayStartupTraceSource = "entry" | "cli.main";
 type GatewayStartupTraceLineFormatter = (message: string) => string;
@@ -130,7 +131,19 @@ export async function measureGatewayBootstrapStep<T>(
       `${formatConsoleDiagnosticLine({ level: "info", message: `[gateway] startup phase: ${name} starting total=${startedAt.toFixed(1)}ms` })}\n`,
     );
   }
-  const result = await run();
+  const finishProgress = beginGatewayStartupProgress(name);
+  const result = await Promise.resolve()
+    .then(run)
+    .then(
+      (value) => {
+        finishProgress(true);
+        return value;
+      },
+      (error: unknown) => {
+        finishProgress(false);
+        throw error;
+      },
+    );
   const completedAt = performance.now();
   const facts = metrics?.() ?? {};
   recordGatewayBootstrapStep(name, startedAt, completedAt, facts);
@@ -330,6 +343,7 @@ export function createGatewayDispatchStartupTrace(
           `[gateway] startup phase: ${timelineName(name)} starting total=${before.toFixed(1)}ms`,
         );
       }
+      const finishProgress = beginGatewayStartupProgress(timelineName(name));
       let bufferCompletedTimelineSpan = false;
       let completed = false;
       try {
@@ -356,6 +370,7 @@ export function createGatewayDispatchStartupTrace(
         completed = true;
         return result;
       } finally {
+        finishProgress(completed);
         const now = performance.now();
         if (bufferCompletedTimelineSpan && completed) {
           enqueueTimelineEvent({

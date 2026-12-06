@@ -72,6 +72,9 @@ export function immediateBlockReason(command: string): string | null {
   if (/projects\s+create/i.test(command)) {
     return "Create a project only with unity_create_project. outputDir must be the parent directory, normally D:\\Projects.";
   }
+  if (/\b(sendinput|mouse_event|keybd_event|setcursorpos|nircmd)\b/i.test(normalized)) {
+    return "Desktop input is only available through the computer tool's game-window grant. Do not inject input from the shell.";
+  }
   return null;
 }
 

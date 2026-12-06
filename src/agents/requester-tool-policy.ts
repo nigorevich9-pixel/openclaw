@@ -20,6 +20,7 @@ import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
+import { admitGameWindowInheritedPolicy } from "./game-window-computer-admission.js";
 import type { RequesterOrigin } from "./requester-origin.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
@@ -395,17 +396,29 @@ export function resolveRequesterToolPolicies(
   if (delegatedPolicy.delegated) {
     // Senderless resumes and verified completion handoffs retain their snapshot;
     // resolving them without requester identity would select an unrelated wildcard.
+    const inheritedToolPolicy = delegatedPolicy.policy;
+    const sessionInheritedToolPolicy =
+      delegatedPolicy.source === "completion-handoff"
+        ? delegatedPolicy.sessionPolicy
+        : delegatedPolicy.policy;
     return {
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
       groupPolicy,
       senderPolicy,
       subagentPolicy,
-      inheritedToolPolicy: delegatedPolicy.policy,
-      sessionInheritedToolPolicy:
-        delegatedPolicy.source === "completion-handoff"
-          ? delegatedPolicy.sessionPolicy
-          : delegatedPolicy.policy,
+      inheritedToolPolicy: admitGameWindowInheritedPolicy(
+        params.config,
+        params.agentId,
+        subagentSessionKey,
+        inheritedToolPolicy,
+      ),
+      sessionInheritedToolPolicy: admitGameWindowInheritedPolicy(
+        params.config,
+        params.agentId,
+        subagentSessionKey,
+        sessionInheritedToolPolicy,
+      ),
       inheritedToolPolicyForSpawn: delegatedPolicy.policyForSpawn ?? delegatedPolicy.policy,
       delegatedToolPolicy: delegatedPolicy.delegatedToolPolicy,
       inheritedToolPolicySource:
@@ -436,7 +449,18 @@ export function resolveRequesterToolPolicies(
         : undefined,
 
     subagentPolicy,
-    inheritedToolPolicy,
-    sessionInheritedToolPolicy: inheritedToolPolicy,
+    inheritedToolPolicy: admitGameWindowInheritedPolicy(
+      params.config,
+      params.agentId,
+      subagentSessionKey,
+      inheritedToolPolicy,
+    ),
+    sessionInheritedToolPolicy: admitGameWindowInheritedPolicy(
+      params.config,
+      params.agentId,
+      subagentSessionKey,
+      inheritedToolPolicy,
+    ),
+    inheritedToolPolicyForSpawn: inheritedToolPolicy,
   };
 }

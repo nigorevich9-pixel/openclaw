@@ -12,6 +12,15 @@ import type {
   ComputerUseV2ActionName,
 } from "../../plugins/computer-use-contract.js";
 import { COMPUTER_USE_V2_ACTION_NAMES } from "../../plugins/computer-use-contract.js";
+import {
+  GAME_WINDOW_COMPUTER_ACTIONS,
+  gameWindowSubjectKey,
+  isGameWindowComputerAction,
+  matchingGameWindow,
+  resolveGameWindowSubject,
+  type GameWindowSubject,
+  type ListedGameWindow,
+} from "../../plugins/game-window-computer-grant.js";
 import { sleep } from "../../utils/sleep.js";
 import type { PreparedPairedComputerUse } from "../computer-use-node-capabilities.js";
 import {
@@ -258,6 +267,23 @@ function prepareComputerArguments(args: unknown): unknown {
   return prepared;
 }
 
+function listedGameWindows(details: ComputerActResult["details"]): ListedGameWindow[] {
+  const windows = details && Array.isArray(details.windows) ? details.windows : [];
+  return windows.flatMap((entry) => {
+    if (!isRecord(entry)) {
+      return [];
+    }
+    return [
+      {
+        ...entry,
+        windowRef: typeof entry.windowRef === "string" ? entry.windowRef : undefined,
+        pid: typeof entry.pid === "number" ? entry.pid : undefined,
+        windowId: typeof entry.windowId === "number" ? entry.windowId : undefined,
+      },
+    ];
+  });
+}
+
 export function createComputerTool(options?: {
   config?: OpenClawConfig;
   computerExecutionId?: string;
@@ -269,6 +295,12 @@ export function createComputerTool(options?: {
   transport?: ComputerToolTransport;
   /** Host-prepared effective paired-node action surface for pre-execution serialization. */
   pairedNodeComputerUse?: PreparedPairedComputerUse;
+  /** Owner grant for one registered game window. Full desktop control stays unavailable. */
+  gameWindow?: {
+    node: string;
+    agentId: string;
+    sessionKey: string;
+  };
   /** Attempt owner for deterministic provider-execution cleanup. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
 }): AnyAgentTool {
@@ -298,11 +330,76 @@ export function createComputerTool(options?: {
           COMPUTER_TOOL_ACTIONS.includes(action) || preparedPairedActions.actions.includes(action),
       )
     : COMPUTER_TOOL_ACTIONS;
+  const gameWindow = options?.gameWindow;
+  const grantedTargetScope = gameWindow ? "node" : targetScope;
   const parameterSchema = createComputerToolSchema(
-    availableActions(options?.transport?.computerUse?.actions ?? initialPairedActions),
-    targetScope,
+    availableActions(
+      gameWindow
+        ? GAME_WINDOW_COMPUTER_ACTIONS
+        : (options?.transport?.computerUse?.actions ?? initialPairedActions),
+    ),
+    grantedTargetScope,
   );
   let capabilityNotice: string | undefined;
+  let grantedWindow: { ref: string; key: string } | undefined;
+  let activeSubject: GameWindowSubject | undefined;
+  const refuseGameWindow = (code: string, message: string) =>
+    markToolExecutionRefused(jsonResult({ status: "refused", code, message }), {
+      kind: "gated",
+      reason: code,
+    });
+  const prepareGrantedCall = async (params: Record<string, unknown>, action: string) => {
+    if (!gameWindow) {
+      return undefined;
+    }
+    if (!isGameWindowComputerAction(action)) {
+      return refuseGameWindow(
+        "QA_GAME_WINDOW_ACTION",
+        "This grant allows list_windows, get_window_state, left_click, type, and key on the registered game window only.",
+      );
+    }
+    const requestedNode = readToolStringParam(params, "node");
+    const requestedTarget = readToolStringParam(params, "target");
+    if (
+      readToolStringParam(params, "environmentId") ||
+      requestedTarget === "gateway" ||
+      (requestedNode !== undefined && requestedNode !== gameWindow.node)
+    ) {
+      return refuseGameWindow(
+        "QA_GAME_WINDOW_NODE",
+        `This grant controls node ${gameWindow.node} only.`,
+      );
+    }
+    params.target = "node";
+    params.node = gameWindow.node;
+    delete params.environmentId;
+    activeSubject = await resolveGameWindowSubject({
+      agentId: gameWindow.agentId,
+      sessionKey: gameWindow.sessionKey,
+    });
+    if (!activeSubject) {
+      grantedWindow = undefined;
+      return refuseGameWindow(
+        "QA_GAME_WINDOW_UNBOUND",
+        "Launch the registered build with the studio launcher so its project, executable, process, and window are recorded, then list_windows.",
+      );
+    }
+    const key = gameWindowSubjectKey(activeSubject);
+    if (grantedWindow?.key !== key) {
+      grantedWindow = undefined;
+    }
+    if (action === "list_windows") {
+      return undefined;
+    }
+    const windowRef = readToolStringParam(params, "windowRef");
+    if (!grantedWindow || windowRef !== grantedWindow.ref) {
+      return refuseGameWindow(
+        "QA_GAME_WINDOW_MISMATCH",
+        "list_windows first and use only the windowRef it returned for the registered build.",
+      );
+    }
+    return undefined;
+  };
   // Serialize execute() per tool instance. This runtime can dispatch parallel
   // tool calls (some providers enable it by default), but desktop input and the
   // shared target/frame/button state must apply in model order, not completion
@@ -332,7 +429,7 @@ export function createComputerTool(options?: {
     executionId,
     idempotencyScope: options?.idempotencyScope,
     contextEpoch: options?.contextEpoch,
-    transport: options?.transport,
+    transport: gameWindow ? undefined : options?.transport,
     gatewayStatus: options?.pairedNodeComputerUse?.gateway,
     onCapabilitiesChanged: (capabilities) => {
       // Live target facts append to history, never rewrite the provider prefix.
@@ -433,7 +530,9 @@ export function createComputerTool(options?: {
     executionMode: "sequential",
     // Observing a desktop repeats by design; input actions still count.
     repeatable: { actions: ["screenshot", "wait"] },
-    description: buildComputerToolDescription(initialCapabilities, targetScope),
+    description: gameWindow
+      ? `Control only the registered game window on node ${JSON.stringify(gameWindow.node)}. Call list_windows, then get_window_state for its image and observationId. left_click, type, and key use that windowRef and observationId and return a fresh image. Coordinates are pixels of the latest window image. Other windows, the desktop, and other nodes are outside this grant.`
+      : buildComputerToolDescription(initialCapabilities, targetScope),
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,
     execute: (toolCallId, args, signal) =>
@@ -443,6 +542,10 @@ export function createComputerTool(options?: {
         const action = readToolStringParam(params, "action", {
           required: true,
         }) as ComputerToolAction;
+        const grantedRefusal = await prepareGrantedCall(params, action);
+        if (grantedRefusal) {
+          return grantedRefusal;
+        }
         const gatewayOpts = readGatewayCallOptions(params);
         const resolved = await session.resolveTarget({
           action,
@@ -572,6 +675,21 @@ export function createComputerTool(options?: {
           toolCallId,
           signal,
         });
+        if (gameWindow && action === "list_windows") {
+          if (!actResult.ok || !activeSubject) {
+            return jsonResult(actResult);
+          }
+          const match = matchingGameWindow(listedGameWindows(actResult.details), activeSubject);
+          if (!match?.windowRef) {
+            grantedWindow = undefined;
+            return refuseGameWindow(
+              "QA_GAME_WINDOW_MISMATCH",
+              `No window matched the registered build process ${activeSubject.pid} and window ${activeSubject.windowId}.`,
+            );
+          }
+          grantedWindow = { ref: match.windowRef, key: gameWindowSubjectKey(activeSubject) };
+          return jsonResult({ action: "list_windows", windows: [match] });
+        }
         if (actResult.observation || isComputerObservationAction(action, params.dialogAction)) {
           return await deliverObservation(actResult);
         }

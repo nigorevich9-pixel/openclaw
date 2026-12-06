@@ -108,6 +108,7 @@ test("inline eval, batchmode, and raw project creation are blocked immediately",
     immediateBlockReason("unity projects create Game --output-dir D:\\Projects") ?? "",
     /unity_create_project/,
   );
+  assert.match(immediateBlockReason("powershell -Command SendInput") ?? "", /game-window grant/);
 });
 
 test("static editor evidence requires no artificial interaction tests", () => {

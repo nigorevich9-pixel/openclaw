@@ -1,5 +1,6 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { registerGameWindowSubjectResolver } from "openclaw/plugin-sdk/computer-use";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { readUnityDesktop, stopUnityProcesses } from "./src/desktop-win.js";
 import {
@@ -49,6 +50,7 @@ import {
   workflowNextInstruction,
 } from "./src/logic.js";
 import { managerBlockReason } from "./src/manager-policy.js";
+import { findRegisteredPlayerWindow } from "./src/player-window.js";
 import { recoverTool } from "./src/recover-tool.js";
 import {
   canPersist,
@@ -81,6 +83,17 @@ export default definePluginEntry({
   description:
     "Checks Unity game stages from files and CLI output, and stops repeated tool failures.",
   register(api) {
+    registerGameWindowSubjectResolver(async (query) => {
+      const projectPath = await projectForSession(query.sessionKey);
+      if (!projectPath) {
+        return undefined;
+      }
+      const state = await loadState(projectPath);
+      if (!state.buildVerified || !state.buildPath || !state.exeSha256) {
+        return undefined;
+      }
+      return await findRegisteredPlayerWindow(projectPath, state.buildPath, state.exeSha256);
+    });
     registerWatchdog(api);
     api.registerTool((ctx) => workflowAdvanceTool(api, PINNED_EDITOR, ctx), {
       name: "workflow_advance",
@@ -514,7 +527,7 @@ export default definePluginEntry({
                   : "",
                 spawn.agentId === "developer"
                   ? "Use the acceptance viewport (default 1280x720). Set a fixed Game View and matching standalone PlayerSettings window size before building. Check the actual Game View pixel dimensions, save an unscaled PNG. For a returned visual defect, also launch the rebuilt EXE at that viewport and check the reported region before handing it to independent QA. At each visual check record workflow_advance EDITOR_VERIFIED with scenePath and screenshotPath. For an incomplete frame send passed=false and defect immediately. On success describe every visible criterion in visualEvidence."
-                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Use its repo launcher with -ReferenceFrame set to the absolute verified Game View PNG when available. After a successful verdict stop your player and run the documented project-specific Editor cleanup. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
+                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Use its repo launcher with -ReferenceFrame set to the absolute verified Game View PNG when available. After a successful verdict stop your player and run the documented project-specific Editor cleanup. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. For interactive criteria the owner game-window grant allows computer list_windows, get_window_state, left_click, type, and key on the registered player window only. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
                 "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
                 spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
                 spawn.agentId === "developer"

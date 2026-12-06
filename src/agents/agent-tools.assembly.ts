@@ -62,6 +62,10 @@ import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.j
 import { applyDelegationCapability } from "./delegation-capability.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
+import {
+  ownerOnlyDenylistForTurn,
+  readGameWindowComputerGrant,
+} from "./game-window-computer-admission.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
@@ -336,6 +340,15 @@ export function* assembleOpenClawCodingTools(
   const ownerOnlyCoreToolDenylist = automationsScope.denied
     ? [...sessionToolAccess.ownerOnlyCoreToolDenylist, AUTOMATIONS_TOOL_NAME]
     : sessionToolAccess.ownerOnlyCoreToolDenylist;
+  const gameWindowComputer = readGameWindowComputerGrant(
+    options?.config,
+    executionAgentId,
+    executionSessionKey,
+  );
+  const turnOwnerOnlyDenylist = ownerOnlyDenylistForTurn(
+    ownerOnlyCoreToolDenylist,
+    gameWindowComputer !== undefined,
+  );
   // A fixed listing also builds the default plugin tools a narrowing allowlist would skip.
   const pluginToolAllowlist = appendRuntimePluginToolGrant(
     fixedListing
@@ -517,6 +530,7 @@ export function* assembleOpenClawCodingTools(
                 ? null
                 : (options?.computerTransport ??
                   resolveSessionPlacementComputer(options?.operationalRunInstance)),
+            gameWindowComputer,
             sourceReplyOnly,
             disablePluginTools: !includePluginTools,
             wrapBeforeToolCallHook: false,
@@ -627,7 +641,7 @@ export function* assembleOpenClawCodingTools(
           name === "message"
             ? "message cannot send on this turn: its reply delivery or tool policy does not allow the message tool. Do not retry message."
             : `${name} is outside the tools this run allows. Do not retry ${name}.`,
-    ownerOnlyDenied: new Set(ownerOnlyCoreToolDenylist),
+    ownerOnlyDenied: new Set(turnOwnerOnlyDenylist),
     ownerToolCurrentAssertion: sessionToolAccess.ownerToolCurrentAssertion,
     hostSystemTurn: isHostSystemTurn(options ?? {}),
   });

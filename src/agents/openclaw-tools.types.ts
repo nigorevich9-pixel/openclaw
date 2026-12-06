@@ -62,6 +62,12 @@ export type OpenClawSharedToolsOptions = {
   oneShotCliRun?: boolean;
   runId?: string;
   computerTransport?: import("./tools/computer-tool.js").ComputerToolTransport | null;
+  /** Owner game-window grant for this session. Absent unless tools.gameWindow is set on this agent. */
+  gameWindowComputer?: {
+    node: string;
+    agentId: string;
+    sessionKey: string;
+  };
   /** Current runtime directory used as the default project for follow-up suggestions. */
   cwd?: string;
   /**

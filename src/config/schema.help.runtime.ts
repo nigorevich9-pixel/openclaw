@@ -491,6 +491,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Per-agent override for tool profile selection when one agent needs a different capability baseline. Use this sparingly so policy differences across agents stay intentional and reviewable.",
   "agents.entries.*.tools.alsoAllow":
     "Per-agent additive allowlist for tools on top of global and profile policy. Keep narrow to avoid accidental privilege expansion on specialized agents.",
+  "agents.entries.*.tools.gameWindow":
+    "Owner grant letting this agent drive one registered game window through the computer tool. It does not grant nodes, gateway, or the rest of the desktop, and other agents do not inherit it. Inherited owner-only denial of computer is waived only for this agent's own turns; descendants keep that denial. The live build subject still has to match project, executable, process, and window.",
+  "agents.entries.*.tools.gameWindow.node":
+    "Paired node that owns the interactive desktop for this grant, such as Local-Unity-QA-User. Calls to any other node or the gateway desktop are refused.",
   "agents.entries.*.tools.codeMode":
     "Per-agent Code Mode options. Explicit enabled overrides the shared model and global activation defaults; an agent-specific model codeMode override wins. Other options merge over tools.codeMode without changing activation.",
   "agents.entries.*.tools.swarm":

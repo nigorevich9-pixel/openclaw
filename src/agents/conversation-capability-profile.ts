@@ -15,6 +15,7 @@ import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { resolveEffectiveToolPolicy, resolveTrustedGroupId } from "./agent-tools.policy.js";
 import type { DelegatedToolDenyFloor } from "./delegated-tool-policy.js";
+import { admitGameWindowProfileAllow } from "./game-window-computer-admission.js";
 import { normalizeInheritedToolDenylist } from "./inherited-tool-deny.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "./requester-origin.js";
 import { isInternalOwnerRequester, resolveRequesterToolPolicies } from "./requester-tool-policy.js";
@@ -177,13 +178,23 @@ export function resolveConversationCapabilityPolicy(params: ConversationCapabili
     inheritedToolPolicy,
     sessionInheritedToolPolicy,
   } = requesterPolicies;
-  const profilePolicy = mergeAlsoAllowPolicy(
-    resolveToolProfilePolicy(effective.profile),
-    resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.profile),
+  const profilePolicy = admitGameWindowProfileAllow(
+    params.config,
+    effective.agentId,
+    subagentSessionKey,
+    mergeAlsoAllowPolicy(
+      resolveToolProfilePolicy(effective.profile),
+      resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.profile),
+    ),
   );
-  const providerProfilePolicy = mergeAlsoAllowPolicy(
-    resolveToolProfilePolicy(effective.providerProfile),
-    resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.providerProfile),
+  const providerProfilePolicy = admitGameWindowProfileAllow(
+    params.config,
+    effective.agentId,
+    subagentSessionKey,
+    mergeAlsoAllowPolicy(
+      resolveToolProfilePolicy(effective.providerProfile),
+      resolveManifestToolProfileNames(params.pluginMetadataSnapshot, effective.providerProfile),
+    ),
   );
   const configuredOverridePolicies = [
     effective.globalPolicy,

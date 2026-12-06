@@ -284,6 +284,8 @@ export function projectWindows(
   return {
     windows: bounded.items.map((window) => ({
       windowRef: issueWindowRef(state, { pid: window.pid!, windowId: window.window_id }),
+      pid: window.pid,
+      windowId: window.window_id,
       ...(window.app_name ? { appName: window.app_name } : {}),
       ...(window.title ? { title: window.title } : {}),
       bounds: window.bounds,

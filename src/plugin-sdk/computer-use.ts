@@ -18,3 +18,11 @@ export type {
 } from "../plugins/computer-use-contract.js";
 export { registerComputerUseProvider } from "../plugins/computer-use-registration.js";
 export type { ComputerUseProvider } from "../plugins/computer-use-registration.js";
+export {
+  registerGameWindowSubjectResolver,
+  resetGameWindowSubjectResolverForTests,
+} from "../plugins/game-window-computer-grant.js";
+export type {
+  GameWindowSubject,
+  GameWindowSubjectQuery,
+} from "../plugins/game-window-computer-grant.js";

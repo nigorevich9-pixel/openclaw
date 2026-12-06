@@ -43,6 +43,9 @@ Computer Use providers use `registerComputerUseProvider(api, provider)` from
 keeps its driver, frame, availability, and execution lifecycle local.
 Its optional `prepare(context)` hook settles native startup before the node's
 first capability declaration, without opening a Computer Use execution.
+`registerGameWindowSubjectResolver` publishes the one live game window a
+configured agent may drive. The host still decides which agent holds
+`tools.gameWindow` and still refuses every other computer action, node, and tool.
 
 Plugin commands can set `agentPromptGuidance` when the agent needs a short,
 command-owned routing hint. Keep that text about the command itself; do not add

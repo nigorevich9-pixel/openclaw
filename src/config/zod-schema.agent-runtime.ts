@@ -575,6 +575,16 @@ const AgentToolsSchema = z
     /** Filesystem tool path guards. */
     fs: ToolFsSchema,
     loopDetection: ToolLoopDetectionSchema,
+    /**
+     * Scoped computer grant for one registered game window on a named node.
+     * Does not grant nodes, gateway, desktop control, or the same tool to other agents.
+     */
+    gameWindow: z
+      .strictObject({
+        /** Paired node that hosts the interactive game window, for example Local-Unity-QA-User. */
+        node: z.string().trim().min(1).max(256),
+      })
+      .optional(),
     /** Explicit outbound destinations; does not grant session reads or bypass global/sandbox policy. */
     agentToAgent: z
       .strictObject({

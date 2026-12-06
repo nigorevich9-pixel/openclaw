@@ -1,6 +1,29 @@
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { resolveInside, sha256File } from "./io.js";
+
+// Read the PNG header only; screenshots can be several MB.
+export async function frameSize(project: string, requested?: string) {
+  const file = resolveInside(project, requested);
+  if (!file) return undefined;
+  const handle = await open(file, "r").catch(() => undefined);
+  if (!handle) return undefined;
+  try {
+    const header = Buffer.alloc(24);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (
+      bytesRead !== 24 ||
+      header.toString("hex", 0, 8) !== "89504e470d0a1a0a" ||
+      header.toString("ascii", 12, 16) !== "IHDR"
+    )
+      return undefined;
+    const width = header.readUInt32BE(16);
+    const height = header.readUInt32BE(20);
+    return width && height ? `${width}x${height}` : undefined;
+  } finally {
+    await handle.close();
+  }
+}
 
 export async function playerFrameMatches(
   project: string,

@@ -338,6 +338,8 @@ export function publicState(state: WorkflowState) {
     interactiveRequired: state.interactiveRequired ?? false,
     editorVerifiedHead: state.editorVerifiedHead ?? null,
     verifiedScenePath: state.verifiedScenePath ?? null,
+    lastEditorFrame: state.lastEditorFrame ?? null,
+    editorViewport: state.editorViewport ?? null,
     lastVisualObservation: state.lastVisualObservation ?? null,
     qaFailed: state.qaFailed,
     qaFrame: state.qaFrame ?? null,

@@ -29,7 +29,7 @@ import {
 } from "./io.js";
 import { developerRecipes, knowledgeAdvice } from "./knowledge.js";
 import { advance, clearAfterCompile, markDeveloperProgress } from "./logic.js";
-import { playerFrameMatches } from "./player-frame.js";
+import { frameSize, playerFrameMatches } from "./player-frame.js";
 import { startupSceneError } from "./startup-scene.js";
 import {
   canPersist,
@@ -53,7 +53,11 @@ function versionFailure(reason: string | undefined) {
 
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
 
-export function workflowAdvanceTool(api: Api, editorVersion: string) {
+export function workflowAdvanceTool(
+  api: Api,
+  editorVersion: string,
+  ctx: { agentId?: string; sessionKey?: string },
+) {
   return {
     name: "workflow_advance",
     label: "Workflow advance",
@@ -123,6 +127,17 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
             "Initialize a valid Unity project first. Example unity_create_project {name: my-game, outputDir: D:/Projects}.",
         });
       }
+      const state = await loadState(projectPath);
+      const isQa = stage === "QA_PASSED";
+      const owner = isQa ? "qa" : "developer";
+      const assigned = isQa ? state.qaSessionKey : state.developerSessionKey;
+      if (ctx.agentId !== owner || !ctx.sessionKey || ctx.sessionKey !== assigned) {
+        return jsonResult({
+          ok: false,
+          code: "STAGE_OWNER_REQUIRED",
+          reason: `Only the assigned ${owner} session can record this stage for this project.`,
+        });
+      }
       const playerLog = stringValue(params.playerLog);
       if (failed && !playerLog) {
         return jsonResult({
@@ -131,7 +146,6 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
             'QA FAIL requires fresh Player.log evidence or explicit reason unavailable. Example: workflow_advance {"projectPath":"D:/Projects/my-game","stage":"QA_FAILED","buildId":"build_...","defect":"Blue screen","playerLog":"NullReferenceException ..."}.',
         });
       }
-      const state = await loadState(projectPath);
       const criteria = await readFile(
         path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
         "utf8",
@@ -139,6 +153,21 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
       Object.assign(state, interactionRequirements(criteria), {
         visualRequired: hasVisualCriteria(criteria),
       });
+      const verifyingEditor = stage === "EDITOR_VERIFIED" && params.passed !== false;
+      const verifiedViewport = verifyingEditor
+        ? await frameSize(projectPath, stringValue(params.screenshotPath))
+        : undefined;
+      if (
+        verifyingEditor &&
+        (state.visualRequired || state.interactiveRequired) &&
+        !verifiedViewport
+      ) {
+        return jsonResult({
+          ok: false,
+          code: "EDITOR_VIEWPORT_UNKNOWN",
+          reason: "Capture the full Game View as a native-size PNG and submit screenshotPath.",
+        });
+      }
       if (
         (state.visualRequired || state.interactiveRequired) &&
         params.passed !== false &&
@@ -178,6 +207,8 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
           return rejectQa("BUILD_ID_MISMATCH", "Use the exact verified buildId.");
         }
         const frames = [stringValue(params.beforeScreenshot)];
+        const editorSize =
+          state.editorViewport ?? (await frameSize(projectPath, state.lastEditorFrame));
         if (state.interactiveRequired || params.afterScreenshot) {
           frames.push(stringValue(params.afterScreenshot));
         }
@@ -187,6 +218,14 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
               "QA_FRAME_INVALID",
               "Capture the assigned Player with Launch-WindowsGame.ps1 -OutDir <project>/Logs/QA. Use -Action capture -ManifestPath for fresh frames, inspect each image, and submit the PNG path as beforeScreenshot. Keep its adjacent .capture.json; workflow reads it automatically.",
             );
+          }
+          const playerSize = await frameSize(projectPath, frame);
+          if (editorSize && playerSize !== editorSize) {
+            return jsonResult({
+              ok: false,
+              code: "QA_VIEWPORT_MISMATCH",
+              reason: `Editor PNG: ${editorSize}; Player PNG: ${playerSize ?? "unknown"}. Reopen the build with Launch-WindowsGame.ps1 -ReferenceFrame pointing to the verified Game View PNG and recapture.`,
+            });
           }
         }
       }
@@ -262,6 +301,7 @@ export function workflowAdvanceTool(api: Api, editorVersion: string) {
         },
         facts,
       );
+      if (result.ok && verifyingEditor) result.state.editorViewport = verifiedViewport;
       await saveState(result.state);
       if (result.ok && failed)
         await appendFile(

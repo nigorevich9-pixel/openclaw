@@ -56,6 +56,7 @@ export type WorkflowState = {
   verifiedScenePath?: string;
   lastVisualObservation?: string;
   lastEditorFrame?: string;
+  editorViewport?: string;
   qaRunId?: string;
   qaInfrastructureFailures?: number;
   qaRejectionCode?: string;

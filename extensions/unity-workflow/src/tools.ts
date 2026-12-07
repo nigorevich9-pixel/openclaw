@@ -2,6 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rmdir, stat, writeFile } from "no
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
+import { playerSettingsMatch, targetViewport, viewportProblem } from "./build-preflight.js";
 import { qaRejection } from "./developer-recovery.js";
 import { PINNED_EDITOR, editorVersionError, projectVersionError } from "./editor-version.js";
 import {
@@ -10,7 +11,11 @@ import {
   sceneHashes,
   sameSceneHashes,
 } from "./evidence.js";
-import { approvedBuildReceipt } from "./finalization.js";
+import {
+  approvedBuildReceipt,
+  developerBuildReceipt,
+  writeDeveloperHandoff,
+} from "./finalization.js";
 import {
   collectFacts,
   dataDirForExe,
@@ -168,6 +173,11 @@ export function workflowAdvanceTool(
           reason: "Capture the full Game View as a native-size PNG and submit screenshotPath.",
         });
       }
+      if (verifyingEditor && (state.visualRequired || state.interactiveRequired)) {
+        const problem = viewportProblem(criteria, verifiedViewport);
+        if (problem)
+          return jsonResult({ ok: false, code: "EDITOR_VIEWPORT_MISMATCH", reason: problem });
+      }
       if (
         (state.visualRequired || state.interactiveRequired) &&
         params.passed !== false &&
@@ -220,11 +230,14 @@ export function workflowAdvanceTool(
             );
           }
           const playerSize = await frameSize(projectPath, frame);
-          if (editorSize && playerSize !== editorSize) {
+          const targetProblem = viewportProblem(criteria, playerSize);
+          if (targetProblem || (editorSize && playerSize !== editorSize)) {
             return jsonResult({
               ok: false,
               code: "QA_VIEWPORT_MISMATCH",
-              reason: `Editor PNG: ${editorSize}; Player PNG: ${playerSize ?? "unknown"}. Reopen the build with Launch-WindowsGame.ps1 -ReferenceFrame pointing to the verified Game View PNG and recapture.`,
+              reason:
+                targetProblem ??
+                `Editor PNG: ${editorSize}; Player PNG: ${playerSize ?? "unknown"}. Reopen the build with Launch-WindowsGame.ps1 -ReferenceFrame pointing to the verified Game View PNG and recapture.`,
             });
           }
         }
@@ -495,6 +508,23 @@ export function buildWindowsTool() {
       });
       const versionProblem = await projectVersionError(projectPath);
       if (versionProblem) return versionFailure(versionProblem);
+      if (state.visualRequired || state.interactiveRequired) {
+        const settings = await readFile(
+          path.join(projectPath, "ProjectSettings", "ProjectSettings.asset"),
+          "utf8",
+        ).catch(() => "");
+        if (!playerSettingsMatch(settings, targetViewport(criteria))) {
+          return jsonResult({
+            ok: false,
+            code: "PLAYER_SETTINGS_NOT_PREPARED",
+            reason:
+              "Call unity_prepare_build before committing and capturing EDITOR_VERIFIED; do not change settings during the build.",
+          });
+        }
+        const problem = viewportProblem(criteria, state.editorViewport);
+        if (problem)
+          return jsonResult({ ok: false, code: "EDITOR_VIEWPORT_MISMATCH", reason: problem });
+      }
       const compileStatus = await unity(projectPath, ["script", "recompile_status"], 30_000);
       const compile = parseCompile(`${compileStatus.stdout}\n${compileStatus.stderr}`);
       if (compileStatus.code !== 0 || compile.failed) {
@@ -634,6 +664,12 @@ export function buildWindowsTool() {
         `\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nWarning: ${state.buildWarning ?? "none"}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
         "utf8",
       );
+      const handoffWritten = state.buildVerified
+        ? await writeDeveloperHandoff(state).then(
+            () => true,
+            () => false,
+          )
+        : false;
       return jsonResult({
         ok: state.buildVerified,
         result: status.result ?? "missing",
@@ -642,11 +678,13 @@ export function buildWindowsTool() {
         dataDir: dataDirForExe(outputExe),
         output: trim(statusText),
         warning: state.buildWarning,
+        handoff: developerBuildReceipt(state),
+        handoffWritten,
         sourceHeadAtStart: startHead,
         sourceHeadAtEnd: head,
         sourceDirtyAtEnd: endDirty,
         reason: state.buildVerified
-          ? "Build verified. Give QA the exact outputExe in its original directory; do not relocate files."
+          ? "BUILD_VERIFIED recorded. Finish your run NOW with the returned buildId, outputExe, sourceHeadAtEnd and editor evidence. Do not re-register BUILD_VERIFIED, generate another report, inspect again or rebuild. Manager will assign QA; keep Editor open."
           : !ok
             ? "Build did not produce a complete player with UnityPlayer.dll."
             : !status.id || !exeHash

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  boundDeveloperExec,
   decideUnityDesktop,
+  nodeShellProblem,
   isUnityReadinessProbe,
   launchAndWaitBlockReason,
   offscreenEditorsForProject,
@@ -281,7 +283,7 @@ test("an existing interactive editor is not launched twice", async () => {
   assert.match(result.blockReason ?? "", /already running/);
 });
 
-test("raw GUI launch remains allowed but cannot attach exec for thirty minutes", async () => {
+test("raw GUI launch is refused before it can attach exec for thirty minutes", async () => {
   const command =
     '& "C:\\Program Files\\Unity\\Hub\\Editor\\6000.6.7f1\\Editor\\Unity.exe" -projectPath D:\\Projects\\shape-clicker-v2';
   const result = await decideUnityDesktop({
@@ -294,7 +296,47 @@ test("raw GUI launch remains allowed but cannot attach exec for thirty minutes",
     listNodes: async () => [],
     stopOffscreen: async () => {},
   });
-  assert.equal(result.blockReason, undefined);
-  assert.equal(result.params?.node, "Local-Unity-QA-User");
-  assert.equal(result.params?.timeoutSeconds, 120);
+  assert.match(result.blockReason ?? "", /Do not launch Unity.exe directly/);
+});
+test("observed indirect launch through a variable is refused, scene open is not a GUI launch", async () => {
+  const command =
+    '$exe = "C:/Unity/6000.6.7f1/Unity.exe"; Start-Process -FilePath $exe -ArgumentList "-projectpath D:/Projects/Game -quit"';
+  const result = await decideUnityDesktop({
+    command,
+    toolName: "exec",
+    params: { command },
+    readDesktop: async () => {
+      throw new Error("no desktop probe");
+    },
+    listNodes: async () => [],
+    stopOffscreen: async () => {},
+  });
+  assert.match(result.blockReason ?? "", /Start-Process/);
+  assert.equal(
+    unityCommandKind(
+      "unity command --project-path D:/Projects/Game scene open --path Assets/Main.unity",
+    ),
+    null,
+  );
+});
+test("assigned exec timeout and node PowerShell commands are bounded", () => {
+  assert.equal(boundDeveloperExec("exec", { command: "script" }).timeoutSeconds, 35);
+  assert.equal(boundDeveloperExec("exec", { timeoutSeconds: 1800 }).timeoutSeconds, 120);
+  assert.equal(boundDeveloperExec("exec", { timeoutSeconds: 10 }).timeoutSeconds, 10);
+  assert.deepEqual(
+    boundDeveloperExec("dispatch_action", {
+      id: "exec",
+      args: { command: "script", timeoutSeconds: 1800 },
+    }),
+    { id: "exec", args: { command: "script", timeoutSeconds: 120 } },
+  );
+  assert.match(nodeShellProblem("exec", { host: "node" }, "Get-Process Unity") ?? "", /CMD/);
+  assert.equal(
+    nodeShellProblem(
+      "exec",
+      { host: "node" },
+      "powershell.exe -NoProfile -Command Get-Process Unity",
+    ),
+    undefined,
+  );
 });

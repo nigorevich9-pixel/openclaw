@@ -31,10 +31,16 @@ export async function runCommand(
     });
     let stdout = "";
     let stderr = "";
-    let timedOut = false;
     const timer = setTimeout(() => {
-      timedOut = true;
       child.kill();
+      // A launched GUI child may inherit the CLI pipes; do not wait for its exit.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({
+        code: 124,
+        stdout,
+        stderr: `${stderr}\nTimed out after ${timeoutMs}ms; inspect PID/editor/log before retrying.`,
+      });
     }, timeoutMs);
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
@@ -49,11 +55,9 @@ export async function runCommand(
     child.on("close", (code) => {
       clearTimeout(timer);
       resolve({
-        code: timedOut ? 124 : (code ?? 1),
+        code: code ?? 1,
         stdout,
-        stderr: timedOut
-          ? `${stderr}\nTimed out after ${timeoutMs}ms; inspect PID/editor/log before retrying.`
-          : stderr,
+        stderr,
       });
     });
   });

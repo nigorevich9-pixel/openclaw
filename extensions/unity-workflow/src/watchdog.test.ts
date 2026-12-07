@@ -5,6 +5,8 @@ import {
   stalledDeveloper,
   managerWaitNudge,
   WATCHDOG_IDLE_MS,
+  WATCHDOG_HANDOFF_MS,
+  watchdogSignal,
   WATCHDOG_INTERVAL_MS,
   WATCHDOG_PROGRESS_MS,
 } from "./watchdog.ts";
@@ -83,5 +85,41 @@ test("busy-polling manager receives a stall prompt even during active wait loop"
       now,
     ) ?? "",
     /watchdog/,
+  );
+});
+
+test("sessions_yield is nudged once and a verified build is not diagnosed as stalled development", () => {
+  const now = Date.now();
+  const state = {
+    ...emptyState("game"),
+    managerSessionKey: "manager",
+    developerSessionKey: "developer",
+    developerRunId: "run",
+    developerLastProgress: new Date(now - WATCHDOG_PROGRESS_MS).toISOString(),
+  };
+  assert.match(managerWaitNudge("sessions_yield", {}, state, new Map(), now) ?? "", /watchdog/);
+  assert.equal(stalledDeveloper({ ...state, buildVerified: true }, now), undefined);
+});
+
+test("a verified build waiting on a developer report has a separate bounded handoff signal", () => {
+  const now = Date.now();
+  const state = {
+    ...emptyState("game"),
+    managerSessionKey: "manager",
+    developerSessionKey: "developer",
+    developerRunId: "run",
+    buildVerified: true,
+    buildId: "build-1",
+    developerLastProgress: new Date(now).toISOString(),
+  };
+  assert.equal(watchdogSignal(state, now + WATCHDOG_HANDOFF_MS - 1), undefined);
+  assert.match(watchdogSignal(state, now + WATCHDOG_HANDOFF_MS) ?? "", /handoff/);
+  assert.match(
+    managerWaitNudge("sessions_yield", {}, state, new Map(), now + WATCHDOG_HANDOFF_MS) ?? "",
+    /BUILD_VERIFIED/,
+  );
+  assert.equal(
+    watchdogSignal({ ...state, developerSessionKey: undefined }, now + WATCHDOG_HANDOFF_MS),
+    undefined,
   );
 });

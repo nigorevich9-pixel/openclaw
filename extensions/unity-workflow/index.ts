@@ -2,12 +2,9 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { registerGameWindowSubjectResolver } from "openclaw/plugin-sdk/computer-use";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { readUnityDesktop, stopUnityProcesses } from "./src/desktop-win.js";
-import {
-  decideUnityDesktop,
-  isUnityReadinessProbe,
-  unityWaitExhaustedNote,
-} from "./src/desktop.js";
+import { prepareBuildTool } from "./src/build-preflight.js";
+import { prepareDesktopExec } from "./src/desktop-win.js";
+import { isUnityReadinessProbe, nodeShellProblem, unityWaitExhaustedNote } from "./src/desktop.js";
 import {
   developerRecoveryContext,
   reconcileChildList,
@@ -101,6 +98,7 @@ export default definePluginEntry({
     api.registerTool(createProjectTool(), { name: "unity_create_project" });
     api.registerTool(executeScriptTool(), { name: "unity_execute_script" });
     api.registerTool(buildWindowsTool(), { name: "unity_build_windows" });
+    api.registerTool((ctx) => prepareBuildTool(ctx), { name: "unity_prepare_build" });
     api.registerTool(inspectTool(), { name: "workflow_inspect" });
     api.registerTool((ctx) => recoverTool(ctx), { name: "workflow_recover" });
 
@@ -172,7 +170,11 @@ export default definePluginEntry({
         if (state.developerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
           return;
         }
-        return developerFinalizationDecision(state, event.messages ?? []);
+        return developerFinalizationDecision(
+          state,
+          event.messages ?? [],
+          event.supportsFinalPresentation === true,
+        );
       }
       if (state.managerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
         return;
@@ -227,7 +229,7 @@ export default definePluginEntry({
         }
         return;
       }
-      if (await wake(api, ctx.sessionKey, instruction, 30_000)) {
+      if (await wake(api, ctx.sessionKey, instruction)) {
         silentWake.set(project, { signature, attempts: attempts + 1 });
       } else {
         api.logger.warn(`Unity workflow recovery could not schedule ${ctx.sessionKey}.`);
@@ -337,58 +339,47 @@ export default definePluginEntry({
         const command = commandOf(event.toolName, event.params);
         const shell = shellCommand(event.toolName, event.params);
         if (shell) {
-          const immediate = immediateBlockReason(shell) ?? explicitEditorVersionError(shell);
+          const immediate =
+            immediateBlockReason(shell) ??
+            explicitEditorVersionError(shell) ??
+            (assigned && ctx.agentId === "developer"
+              ? nodeShellProblem(event.toolName, event.params, shell)
+              : undefined);
           if (immediate) {
             return { block: true, blockReason: immediate };
           }
         }
-        if (shell && /\bunity(?:\.exe)?\b.*(?:projects\s+open|command|projectPath)/i.test(shell)) {
-          const target = await resolveProject(
-            event.toolName,
-            event.params,
-            command,
-            ctx.sessionKey,
-          );
-          if (target && (await canPersist(target))) {
-            const reason = await projectVersionError(target);
-            if (reason) return { block: true, blockReason: reason };
-          }
-        }
-        let desktopParams: Record<string, unknown> | undefined;
-        if (shell && process.platform === "win32") {
-          const decision = await decideUnityDesktop({
-            command: shell,
-            toolName: event.toolName,
-            params: event.params,
-            readDesktop: readUnityDesktop,
-            listNodes: async () => (await api.runtime.nodes.list({ connected: true })).nodes,
-            stopOffscreen: stopUnityProcesses,
-          });
-          if (decision.blockReason) {
-            return { block: true, blockReason: decision.blockReason };
-          }
-          desktopParams = decision.params;
-        }
-        const allow = () => (desktopParams ? { params: desktopParams } : undefined);
         const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
-        const projectPath = located && (await canPersist(located)) ? located : undefined;
-        const existingBinding = await projectForSession(ctx.sessionKey);
         if (
+          assigned &&
           located &&
-          existingBinding &&
-          path.resolve(existingBinding).toLowerCase() !== path.resolve(located).toLowerCase()
+          path.resolve(assigned).toLowerCase() !== path.resolve(located).toLowerCase()
         ) {
           return {
             block: true,
-            blockReason: `Assigned project is ${existingBinding}; do not switch to ${located}.`,
+            blockReason: `Assigned project is ${assigned}; do not switch to ${located}.`,
           };
         }
         if (
-          projectPath &&
-          ctx.sessionKey &&
-          (!existingBinding ||
-            path.resolve(existingBinding).toLowerCase() !== path.resolve(projectPath).toLowerCase())
+          shell &&
+          located &&
+          /\bunity(?:\.exe)?\b.*(?:projects\s+open|command|projectPath)/i.test(shell) &&
+          (await canPersist(located))
         ) {
+          const reason = await projectVersionError(located);
+          if (reason) return { block: true, blockReason: reason };
+        }
+        const desktop = await prepareDesktopExec(
+          shell,
+          event.toolName,
+          event.params,
+          Boolean(assigned && ctx.agentId === "developer"),
+          async () => (await api.runtime.nodes.list({ connected: true })).nodes,
+        );
+        if (desktop.blockReason) return { block: true, blockReason: desktop.blockReason };
+        const allow = () => (desktop.params ? { params: desktop.params } : undefined);
+        const projectPath = located && (await canPersist(located)) ? located : undefined;
+        if (projectPath && ctx.sessionKey && !assigned) {
           const role = roleForAgent(ctx.agentId);
           if (role) {
             await bindSession(ctx.sessionKey, projectPath, role);

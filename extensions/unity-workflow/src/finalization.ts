@@ -1,3 +1,6 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { workflowDir } from "./io.js";
 import {
   canManagerRecover,
   workflowNextAction,
@@ -7,8 +10,21 @@ import {
 import { recordValue } from "./support.js";
 
 /** Retry the acknowledgement-only Developer turn once, before the runtime closes it. */
-export function developerFinalizationDecision(state: WorkflowState, messages: unknown[]) {
-  if (state.buildVerified || state.stage === "BLOCKED") {
+export function developerFinalizationDecision(
+  state: WorkflowState,
+  messages: unknown[],
+  supportsPresentation = false,
+) {
+  if (state.buildVerified) {
+    const receipt = developerBuildReceipt(state);
+    return supportsPresentation && receipt
+      ? {
+          action: "continue" as const,
+          finalPresentation: { blocks: [{ type: "text" as const, text: receipt }] },
+        }
+      : undefined;
+  }
+  if (state.stage === "BLOCKED") {
     return;
   }
   const start = messages.findLastIndex((message) => recordValue(message)?.role === "user");
@@ -36,6 +52,18 @@ export function developerFinalizationDecision(state: WorkflowState, messages: un
       maxAttempts: 1,
     },
   };
+}
+
+export function developerBuildReceipt(state: WorkflowState): string | undefined {
+  if (
+    !state.buildVerified ||
+    !state.buildPath ||
+    !state.buildId ||
+    !state.commitSha ||
+    !state.exeSha256
+  )
+    return;
+  return `BUILD_VERIFIED / READY_FOR_QA\nBuild: ${state.buildPath}\nBuild ID: ${state.buildId}\nCommit: ${state.commitSha}\nEXE SHA-256: ${state.exeSha256}\nEditor frame: ${state.lastEditorFrame ?? "not required"}\nNext: independent QA; do not rebuild.`;
 }
 
 export function approvedBuildReceipt(state: WorkflowState): string | undefined {
@@ -138,4 +166,20 @@ export function blockUnresolvedManager(state: WorkflowState): WorkflowState {
     blockedReason: `Manager did not perform ${workflowNextAction(state)} after bounded recovery; no child is active. Manager recovery review required.`,
     updatedAt: new Date().toISOString(),
   };
+}
+
+export async function writeDeveloperHandoff(state: WorkflowState): Promise<void> {
+  const receipt = developerBuildReceipt(state);
+  if (!receipt) return;
+  const file = path.join(workflowDir(state.projectPath), "TASK_PROGRESS.md");
+  const previous = await readFile(file, "utf8").catch(() => "");
+  const notes = previous
+    .replace(/^# Current Unity progress[\s\S]*?<!-- end-auto-handoff -->\s*/m, "")
+    .replace(/^## Earlier Developer notes \(not current state\)\s*/, "")
+    .trim();
+  await writeFile(
+    file,
+    `# Current Unity progress\n\n${receipt}\n<!-- end-auto-handoff -->\n\n${notes ? "## Earlier Developer notes (not current state)\n" + notes : ""}\n`,
+    "utf8",
+  );
 }

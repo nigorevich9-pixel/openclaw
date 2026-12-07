@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { projectPathFromUnityCommand } from "./desktop.js";
 import { failureHint, normalizeAssetPath, observeFailure } from "./failure-policy.js";
 import { fileExists, fileMtime, projectForSession, runCommand } from "./io.js";
 import {
@@ -43,38 +44,39 @@ export async function wake(
   api: Api,
   sessionKey: string | undefined,
   message: string,
-  delayMs = 1000,
 ): Promise<boolean> {
-  if (!sessionKey) {
-    api.logger.warn("unity-workflow could not wake a session because no session key is bound.");
+  const agentId = sessionKey?.match(/^agent:([^:]+):/)?.[1];
+  if (!sessionKey || !agentId) {
+    api.logger.warn("unity-workflow could not wake an unbound session.");
     return false;
   }
-  const agentId = sessionKey.match(/^agent:([^:]+):/)?.[1];
   try {
-    const scheduled = await api.session.workflow.scheduleSessionTurn({
+    // Internal continuation of an existing authorized session, not a new automation.
+    // Steering can reach a running Manager without waiting for the child to finish.
+    const steered = await api.session.workflow.steerActiveRun({ sessionKey, text: message });
+    if (steered.steered) return true;
+    const target = await api.runtime.system.captureSessionEventTarget(agentId, sessionKey);
+    const receipt = api.runtime.system.enqueueSessionEvent(message, {
+      agentId,
       sessionKey,
-      message,
-      delayMs,
-      deleteAfterRun: true,
-      ...(agentId ? { agentId } : {}),
+      expectedTarget: target,
     });
-    if (scheduled) {
-      return true;
-    }
+    void receipt.settled
+      .then((outcome) => {
+        if (outcome.status !== "completed") {
+          api.logger.warn(
+            `unity-workflow wake did not complete: ${outcome.error ?? outcome.status}`,
+          );
+        }
+      })
+      .catch((error) => api.logger.warn(`unity-workflow wake settlement failed: ${String(error)}`));
+    const accepted = await receipt.accepted;
+    if (!accepted.ok) api.logger.warn(`unity-workflow wake rejected: ${accepted.error}`);
+    return accepted.ok;
   } catch (error) {
-    api.logger.warn(
-      `unity-workflow schedule failed: ${error instanceof Error ? error.message : "unknown"}`,
-    );
+    api.logger.warn(`unity-workflow wake failed: ${String(error)}`);
+    return false;
   }
-  try {
-    api.runtime.system.enqueueSystemEvent(message, { sessionKey, ...(agentId ? { agentId } : {}) });
-    return true;
-  } catch (error) {
-    api.logger.warn(
-      `unity-workflow wake failed: ${error instanceof Error ? error.message : "unknown"}`,
-    );
-  }
-  return false;
 }
 
 export async function unity(projectPath: string, args: string[], timeoutMs: number) {
@@ -166,7 +168,11 @@ export async function resolveProject(
   }
   const shell = shellCommand(toolName, params) ?? command;
   const fromCommand =
-    shell.match(/--project-path\s+"([^"]+)"/i)?.[1] ?? shell.match(/--project-path\s+(\S+)/i)?.[1];
+    projectPathFromUnityCommand(shell) ??
+    shell
+      .match(/(?:--project-path|-ProjectPath)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i)
+      ?.slice(1)
+      .find(Boolean);
   if (fromCommand) {
     return path.resolve(bound ?? process.cwd(), fromCommand);
   }
@@ -482,7 +488,7 @@ export function stateSummary(state: WorkflowState | undefined, manager: boolean)
     ].join("\n");
   }
   return [
-    "Unity workflow state (authoritative; ignore conflicting summaries):",
+    "Unity workflow state at turn start (snapshot; superseded by later tool receipts or workflow_inspect):",
     `project: ${state.projectPath}`,
     `stage: ${state.stage}; lifecycle: ${publicState(state).lifecycle}`,
     `compileVerified: ${state.compileVerified}`,

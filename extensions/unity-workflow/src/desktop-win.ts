@@ -1,5 +1,11 @@
 import { spawn } from "node:child_process";
-import type { DesktopSnapshot, UnityProcess } from "./desktop.js";
+import {
+  boundDeveloperExec,
+  decideUnityDesktop,
+  type DesktopNode,
+  type DesktopSnapshot,
+  type UnityProcess,
+} from "./desktop.js";
 
 const PROBE = `
 $ErrorActionPreference = 'Stop'
@@ -116,4 +122,24 @@ export async function stopUnityProcesses(pids: number[]): Promise<void> {
     return;
   }
   throw new Error(result.stderr.trim() || result.stdout.trim() || `taskkill exited ${result.code}`);
+}
+
+export async function prepareDesktopExec(
+  command: string | undefined,
+  toolName: string,
+  params: Record<string, unknown>,
+  developer: boolean,
+  listNodes: () => Promise<DesktopNode[]>,
+) {
+  if (!command || process.platform !== "win32") return {};
+  const decision = await decideUnityDesktop({
+    command,
+    toolName,
+    params,
+    readDesktop: readUnityDesktop,
+    listNodes,
+    stopOffscreen: stopUnityProcesses,
+  });
+  if (decision.blockReason || !developer) return decision;
+  return { params: boundDeveloperExec(toolName, { ...params, ...decision.params }) };
 }

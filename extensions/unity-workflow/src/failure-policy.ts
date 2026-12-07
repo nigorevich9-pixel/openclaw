@@ -83,7 +83,7 @@ export function failureHint(code: string): string {
     CS1503:
       "Check the exact method signature. For scenes: EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);",
     CS0117:
-      "Do not guess enum members. NewSceneSetup.EmptyScene and NewSceneMode.Single are different enums.",
+      "Read the exact compiler error. Use SceneManager.GetActiveScene(), not EditorBuildSettings.activeScene. NewSceneSetup.EmptyScene and NewSceneMode.Single are different enums; PlayerSettings.fullScreenMode is case-sensitive.",
     CS0029:
       "Match the declared field and component type, e.g. TMPro.TextMeshProUGUI label = obj.GetComponent<TMPro.TextMeshProUGUI>();",
     CS0246:

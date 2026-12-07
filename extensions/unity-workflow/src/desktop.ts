@@ -26,8 +26,9 @@ export type UnityCommandKind = "launch" | "wait" | "launch-and-wait" | "probe";
 const UNITY_EXECUTABLE =
   /(?:^|[\s"'&|(])(?:"[^"]*[\\/]unity(?:\.exe)?"|[^\s"'&|(]*[\\/]unity(?:\.exe)?|(?<![\\/\w.-])unity(?:\.exe)?)(?=\s|"|'|$)/i;
 const UNTIL_READY = /(?:^|\s)--until-ready(?=\s|$)/i;
-const PROJECTS_OPEN = /(?:^|\s)(?:projects|p)\s+open(?=\s|$)/i;
-const PLAIN_OPEN = /(?:^|\s)open(?=\s|$)/i;
+const PROJECTS_OPEN =
+  /\bunity(?:\.exe)?["']?\s+(?:--non-interactive\s+)?(?:projects|p)\s+open(?=\s|$)/i;
+const PLAIN_OPEN = /\bunity(?:\.exe)?["']?\s+(?:--non-interactive\s+)?open(?=\s|$)/i;
 const STATUS = /(?:^|\s)status(?=\s|$)/i;
 const BLOCKING_WINDOW = /welcome|software terms|safe mode|save scene|hold on/i;
 
@@ -58,7 +59,7 @@ export function unityCommandKind(command: string): UnityCommandKind | null {
 export function isUnityReadinessProbe(command: string): boolean {
   return (
     UNITY_EXECUTABLE.test(command) &&
-    /\bunity(?:\.exe)?["']?\s+(?:--non-interactive\s+)?(?:status\b|pipeline\s+editors\b)/i.test(
+    /\bunity(?:\.exe)?["']?\s+(?:--non-interactive\s+)?(?:status\b|pipeline\s+editors\b|command\s+editor\s+status\b)/i.test(
       command,
     )
   );
@@ -70,6 +71,7 @@ export function projectPathFromUnityCommand(command: string): string | undefined
   if (quoted && !quoted.startsWith("-")) {
     return quoted.replace(/[\\/]+$/, "");
   }
+  if (!PROJECTS_OPEN.test(command) && !PLAIN_OPEN.test(command)) return undefined;
   const opened =
     command.match(/\b(?:projects|p)\s+open\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i) ??
     command.match(/\bopen\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i);
@@ -215,25 +217,12 @@ export async function decideUnityDesktop(input: {
   listNodes: () => Promise<DesktopNode[]>;
   stopOffscreen: (pids: number[]) => Promise<void>;
 }): Promise<{ blockReason?: string; params?: Record<string, unknown> }> {
-  // A raw GUI editor command may remain attached until the editor exits. Bound
-  // this alternative without prohibiting it or changing the caller's node.
-  if (
-    /\bUnity\.exe["']?\s+(?:.*\s)?-projectPath\s/i.test(input.command) &&
-    !/(?:^|\s)-batchmode(?:\s|$)/i.test(input.command)
-  ) {
-    const key = input.params.args ? "args" : "arguments";
-    const cap = (params: Record<string, unknown>) => ({
-      ...params,
-      timeoutSeconds:
-        typeof params.timeoutSeconds === "number" && params.timeoutSeconds > 0
-          ? Math.min(params.timeoutSeconds, 120)
-          : 120,
-    });
+  // Covers both direct invocation and the observed $exe = "...Unity.exe";
+  // Start-Process -FilePath $exe -ArgumentList "-projectpath ..." incident.
+  if (/\bUnity\.exe\b/i.test(input.command) && /-projectpath\b/i.test(input.command)) {
     return {
-      params:
-        input.toolName === "exec"
-          ? cap(input.params)
-          : { ...input.params, [key]: cap(input.params[key] as Record<string, unknown>) },
+      blockReason:
+        "Do not launch Unity.exe directly or via Start-Process. Use unity projects open with the assigned absolute root; the controller routes it to the interactive node and bounds the command to 35 seconds. Then use the editor diagnostic script.",
     };
   }
   const kind = unityCommandKind(input.command);
@@ -330,4 +319,41 @@ export async function decideUnityDesktop(input: {
     return { blockReason: picked.error };
   }
   return { params: withDesktopNode(input.toolName, input.params, picked.nodeId) };
+}
+
+export function boundDeveloperExec(
+  toolName: string,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const cap = (p: Record<string, unknown>) => ({
+    ...p,
+    timeoutSeconds:
+      typeof p.timeoutSeconds === "number" && p.timeoutSeconds > 0
+        ? Math.min(p.timeoutSeconds, 120)
+        : 35,
+  });
+  if (toolName === "exec") return cap(params);
+  const key = params.args ? "args" : "arguments";
+  return { ...params, [key]: cap((params[key] ?? {}) as Record<string, unknown>) };
+}
+
+export function nodeShellProblem(
+  toolName: string,
+  params: Record<string, unknown>,
+  command: string,
+): string | undefined {
+  const args =
+    toolName === "exec"
+      ? params
+      : ((params.args ?? params.arguments ?? {}) as Record<string, unknown>);
+  if (args.host !== "node") return;
+  if (/^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i.test(command)) return;
+  if (
+    /\b(?:Get-Process|Get-CimInstance|Get-Content|Get-ChildItem|Get-Item|Test-Path|Where-Object|Select-Object|Select-String|Start-Sleep|Start-Process|Set-Location|Write-Host|Remove-Item)\b|(?:^|\s)\$[a-z_]\w*\s*=/i.test(
+      command,
+    )
+  ) {
+    return "The Windows node shell is CMD, not PowerShell. Run powershell.exe -NoProfile -NonInteractive -Command or -File explicitly. Use PowerShell 5.1 syntax.";
+  }
+  return undefined;
 }

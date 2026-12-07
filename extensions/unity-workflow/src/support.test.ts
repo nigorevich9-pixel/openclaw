@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   criteriaProductRoot,
+  wake,
   isDeferredToolResult,
   jsonResult,
   parseCompile,
@@ -115,4 +116,45 @@ test("asset paths cannot bind a Unity session; the chosen criteria folder binds 
     }),
     undefined,
   );
+});
+
+test("watchdog steers an active manager, otherwise admits a normal session event, not Cron", async () => {
+  const calls: string[] = [];
+  let active = true;
+  const target = {};
+  const api = {
+    logger: { warn: (text: string) => calls.push(text) },
+    session: {
+      workflow: {
+        steerActiveRun: async () => {
+          calls.push("steer");
+          return { steered: active };
+        },
+        scheduleSessionTurn: async () => {
+          throw new Error("must not schedule unauthenticated automation");
+        },
+      },
+    },
+    runtime: {
+      system: {
+        captureSessionEventTarget: async () => {
+          calls.push("capture");
+          return target;
+        },
+        enqueueSessionEvent: (_text: string, options: { expectedTarget: object }) => {
+          assert.equal(options.expectedTarget, target);
+          calls.push("enqueue");
+          return {
+            accepted: Promise.resolve({ ok: true }),
+            settled: Promise.resolve({ status: "completed" }),
+          };
+        },
+      },
+    },
+  } as unknown as Parameters<typeof wake>[0];
+  assert.equal(await wake(api, "agent:main:dashboard:test", "watchdog"), true);
+  assert.deepEqual(calls, ["steer"]);
+  active = false;
+  assert.equal(await wake(api, "agent:main:dashboard:test", "watchdog"), true);
+  assert.deepEqual(calls, ["steer", "steer", "capture", "enqueue"]);
 });

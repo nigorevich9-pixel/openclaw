@@ -59,7 +59,7 @@ test("a text-only Developer response gets one actionable retry, not a verified t
   ];
   const decision = developerFinalizationDecision(state, messages);
   assert.equal(decision?.action, "revise");
-  assert.equal(decision?.retry.maxAttempts, 1);
+  assert.equal(decision?.action === "revise" ? decision.retry.maxAttempts : undefined, 1);
   assert.equal(
     developerFinalizationDecision({ ...state, buildVerified: true }, messages),
     undefined,
@@ -113,4 +113,21 @@ test("terminal fallback wakes silent uncompleted manager and corrects stale deli
   assert.equal(blocked.stage, "BLOCKED");
   assert.match(blocked.blockedReason ?? "", /SPAWN_DEVELOPER/);
   assert.match(recoveryInstruction(blocked, "anything", true) ?? "", /workflow_recover/);
+});
+
+test("verified Developer gets authoritative handoff without more model report generation", () => {
+  const result = developerFinalizationDecision(
+    { ...approved, qaVerified: false, lastEditorFrame: "Logs/frame.png" },
+    [],
+    true,
+  );
+  assert.equal(result?.action, "continue");
+  assert.match(
+    (result?.action === "continue" ? result.finalPresentation.blocks[0]?.text : "") ?? "",
+    /BUILD_VERIFIED.*READY_FOR_QA/,
+  );
+  assert.match(
+    (result?.action === "continue" ? result.finalPresentation.blocks[0]?.text : "") ?? "",
+    /Logs\/frame.png/,
+  );
 });

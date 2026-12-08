@@ -15,6 +15,10 @@ import {
   createModelObserver,
   createModelPromptStats,
 } from "./attempt.model-diagnostic-observation.js";
+import {
+  inheritLocalInferenceCompletion,
+  wrapLocalInferenceQueue,
+} from "./local-inference-queue.js";
 
 const MODEL_CALL_STREAM_RETURN_TIMEOUT_MS = 1000;
 
@@ -134,10 +138,12 @@ function observeModelCallStream(
     }
   };
   // StreamFn exposes iteration and its final result, not provider implementation methods.
-  return {
+  const observed = {
     [Symbol.asyncIterator]: observedIterator,
     result: observedResult,
   };
+  inheritLocalInferenceCompletion(observed, stream);
+  return observed;
 }
 
 export function wrapStreamFnWithDiagnosticModelCallEvents(
@@ -145,7 +151,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
   ctx: ModelCallDiagnosticContext,
 ): StreamFn {
   const measurePromptStats = createModelPromptStats();
-  return (
+  const observed: StreamFn = (
     model: Parameters<StreamFn>[0] & Pick<ProviderRuntimeModel, "requestTimeoutMs">,
     streamContext,
     options,
@@ -183,4 +189,10 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
       return throwModelCallError(lifecycle, err);
     }
   };
+  return wrapLocalInferenceQueue(
+    observed,
+    { runId: ctx.runId, sessionKey: ctx.sessionKey, agentId: ctx.agentId },
+    ctx.config,
+    ctx.diagnosticOwner?.watchdogAttempt,
+  );
 }

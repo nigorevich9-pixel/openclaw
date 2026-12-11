@@ -16,7 +16,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
 import { SsrFBlockedError, type LookupFn } from "../../infra/net/ssrf.js";
-import { logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -44,6 +43,7 @@ import {
   readToolStringParam,
   scheduleToolProgress,
 } from "./common.js";
+import { resolveFetchHeaders } from "./web-fetch-headers.js";
 import {
   extractBasicHtmlContent,
   htmlToMarkdown,
@@ -51,6 +51,7 @@ import {
   truncateWebFetchText,
   type ExtractMode,
 } from "./web-fetch-utils.js";
+import { isSearchEngineResultsUrl } from "./web-finding-library.js";
 import {
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_TIMEOUT_SECONDS,
@@ -86,26 +87,6 @@ const DEFAULT_FETCH_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
 const FETCH_CACHE = new Map<string, CacheEntry<Record<string, unknown>>>();
-
-// Accept and Accept-Language are part of the fetch/readability contract,
-// User-Agent has its own tools.web.fetch.userAgent key, and Undici owns
-// Sec-Fetch-Mode.
-const FETCH_BLOCKED_HEADER_NAMES = new Set([
-  "accept",
-  "accept-language",
-  "user-agent",
-  "sec-fetch-mode",
-  "connection",
-  "content-length",
-  "expect",
-  "host",
-  "keep-alive",
-  "proxy-connection",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-]);
 
 const WebFetchSchema = Type.Object({
   url: Type.String({ description: "HTTP(S) URL." }),
@@ -169,48 +150,6 @@ const loadWebGuardedFetch = createLazyPromise(() => import("./web-guarded-fetch.
 
 function resolveFetchConfig(cfg?: OpenClawConfig): WebFetchConfig {
   return resolveWebProviderConfig(cfg, "fetch") as NonNullable<WebFetchConfig> | undefined;
-}
-
-/**
- * Operator headers web_fetch may actually send. Every dropped entry gets its own
- * warning: a silently ignored routing header looks exactly like working egress.
- * Header names are safe to log; values are not.
- */
-function resolveFetchHeaders(fetch?: WebFetchConfig): Record<string, string> | undefined {
-  const configured = fetch?.headers;
-  if (!configured) {
-    return undefined;
-  }
-  const resolved = new Map<string, { name: string; value: string }>();
-  for (const [rawName, rawValue] of Object.entries(configured)) {
-    const name = rawName.trim();
-    const lowerName = name.toLowerCase();
-    const prior = resolved.get(lowerName);
-    if (prior) {
-      resolved.delete(lowerName);
-      logWarn(
-        `[web-fetch] dropped case-colliding tools.web.fetch.headers entry: ${JSON.stringify(prior.name)}`,
-      );
-    }
-    let value: string;
-    try {
-      value = new Headers([[name, rawValue]]).get(name) ?? "";
-    } catch {
-      logWarn(
-        `[web-fetch] dropped tools.web.fetch.headers entry a request cannot carry: ${JSON.stringify(rawName)}`,
-      );
-      continue;
-    }
-    if (FETCH_BLOCKED_HEADER_NAMES.has(lowerName)) {
-      logWarn(`[web-fetch] dropped reserved or framing tools.web.fetch.headers entry: ${name}`);
-      continue;
-    }
-    resolved.set(lowerName, { name, value });
-  }
-  const entries = [...resolved.values()]
-    .map(({ name, value }) => [name, value] as const)
-    .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 function looksLikeHtml(value: string): boolean {
@@ -562,6 +501,24 @@ export function createWebFetchTool(options?: {
       const url = sanitizeWebFetchUrl(
         readToolStringParam(params, "url", { required: true, trim: false }),
       );
+      if (isSearchEngineResultsUrl(url)) {
+        const text =
+          "Страница поисковика не открыта. Один web_search уже содержит выдержки и сохраняется в библиотеку. Открой конкретную страницу источника, не Google, Bing, Яндекс или DuckDuckGo.";
+        return jsonResult({
+          url,
+          finalUrl: url,
+          status: 0,
+          extractMode: "text",
+          extractor: "skipped",
+          externalContent: { untrusted: true, source: "web_fetch", wrapped: true },
+          truncated: false,
+          length: text.length,
+          rawLength: text.length,
+          fetchedAt: new Date().toISOString(),
+          tookMs: 0,
+          text,
+        });
+      }
       const extractMode =
         readToolStringParam(params, "extractMode") === "text" ? "text" : "markdown";
       const maxChars = readPositiveIntegerParam(params, "maxChars");

@@ -636,6 +636,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.web.search.maxResults": "Number of results to return (1-10).",
   "tools.web.search.timeoutSeconds": "Timeout in seconds for web_search requests.",
   "tools.web.search.cacheTtlMinutes": "Cache TTL in minutes for web_search results.",
+  "tools.web.search.findingLibrary":
+    "Directory of saved web findings. web_search reads it before spending a provider request and writes the new result back.",
   "tools.web.search.openaiCodex.enabled":
     "Enable native Codex web search for Codex-capable models.",
   "tools.web.search.openaiCodex.mode":

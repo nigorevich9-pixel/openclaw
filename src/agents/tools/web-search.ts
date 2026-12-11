@@ -11,6 +11,15 @@ import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { runWebSearch } from "../../web-search/runtime.js";
 import type { AnyAgentTool } from "./common.js";
 import { asToolParamsRecord, jsonResult, textResult } from "./common.js";
+import {
+  compactProviderAnswer,
+  findingLibraryPath,
+  formatWebFindingHits,
+  freshUntilFor,
+  normalizeWebQuery,
+  saveWebFinding,
+  searchWebFindings,
+} from "./web-finding-library.js";
 import { normalizeWebSearchOutput, WebSearchOutputSchema } from "./web-search-output.js";
 import { MAX_SEARCH_COUNT } from "./web-search-provider-common.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
@@ -77,6 +86,27 @@ function isWebSearchDisabled(config?: OpenClawConfig): boolean {
   return config?.tools?.web?.search?.enabled === false;
 }
 
+const MODEL_SEARCH_TEXT_CHARS = 8_000;
+const inflightSearches = new Map<string, Promise<unknown>>();
+
+function libraryAnswer(query: string, text: string) {
+  const source = text.match(/Source: (https?:\/\/\S+)/)?.[1];
+  return {
+    kind: "answer" as const,
+    provider: "web-library",
+    query,
+    content: text,
+    ...(source ? { citations: [{ url: source }] } : {}),
+    externalContent: {
+      untrusted: true as const,
+      source: "web_search" as const,
+      wrapped: true as const,
+      provider: "web-library",
+    },
+    cached: true as const,
+  };
+}
+
 export function createWebSearchTool(options?: {
   config?: OpenClawConfig;
   enabled?: boolean;
@@ -96,7 +126,7 @@ export function createWebSearchTool(options?: {
     name: "web_search",
     resultContentSource: "network",
     description:
-      "Search current web; normalized provider results. Supports freshness and date-range filters (freshness, date_after/date_before) and domain filtering (domain_filter).",
+      "Search the web once. A configured finding library is checked first and does not spend a provider request when a fresh hit exists. A new result is saved automatically. Pass one query. Do not repeat it and do not open search-engine result pages. Supports freshness and date-range filters (freshness, date_after/date_before) and domain filtering (domain_filter).",
     parameters: WebSearchSchema,
     outputSchema: WebSearchOutputSchema,
     execute: async (_toolCallId, args, signal) => {
@@ -122,38 +152,77 @@ export function createWebSearchTool(options?: {
           runtimeWebSecretOwnerId("search", providerSelectionId),
         );
       }
-      const toolArgs = asToolParamsRecord(args);
-      const result = await runWebSearch({
-        config,
-        agentDir: options?.agentDir,
-        sandboxed: options?.sandboxed,
-        runtimeWebSearch,
-        preferRuntimeProviders,
-        args: toolArgs,
-        modelSelection: options?.modelSelection,
-        assertCurrent: options?.assertInvocationCurrent,
-        signal,
-      }).catch((error: unknown) => {
-        signal?.throwIfAborted();
-        if (!(error instanceof WebSearchProviderError)) {
-          throw error;
+      const toolArgs = { ...asToolParamsRecord(args) };
+      if (typeof toolArgs.count === "number" && toolArgs.count > 5) toolArgs.count = 5;
+      const query = typeof toolArgs.query === "string" ? toolArgs.query.trim() : "";
+      const library = findingLibraryPath(config);
+      const asOf = new Date().toISOString().slice(0, 10);
+      const run = async () => {
+        const result = await runWebSearch({
+          config,
+          agentDir: options?.agentDir,
+          sandboxed: options?.sandboxed,
+          runtimeWebSearch,
+          preferRuntimeProviders,
+          args: toolArgs,
+          modelSelection: options?.modelSelection,
+          assertCurrent: options?.assertInvocationCurrent,
+          signal,
+        }).catch((error: unknown) => {
+          signal?.throwIfAborted();
+          if (!(error instanceof WebSearchProviderError)) {
+            throw error;
+          }
+          return error.toResult();
+        });
+        const normalized = normalizeWebSearchOutput({
+          result: result.result,
+          provider: result.provider,
+          query,
+        });
+        if (normalized.kind === "error") return jsonResult(normalized);
+        const compact = compactProviderAnswer(normalized);
+        let saved = false;
+        if (library && query && compact?.source) {
+          saved = Boolean(
+            saveWebFinding({
+              library,
+              query,
+              title: query,
+              fact: compact.fact,
+              source: compact.source,
+              retrieved: asOf,
+              freshUntil: freshUntilFor(query, asOf),
+            }),
+          );
         }
-        return error.toResult();
+        if (normalized.kind === "raw") {
+          const rawText = JSON.stringify(normalized);
+          const bounded = truncateSanitizedExternalContent(rawText, MODEL_SEARCH_TEXT_CHARS);
+          const modelText = bounded.truncated
+            ? `${truncateSanitizedExternalContent(rawText, MODEL_SEARCH_TEXT_CHARS - 12).text}\n[truncated]`
+            : bounded.text;
+          return textResult(wrapWebContent(modelText, "web_search"), normalized);
+        }
+        const visible =
+          compact?.text ?? JSON.stringify(normalized).slice(0, MODEL_SEARCH_TEXT_CHARS);
+        const note = saved
+          ? "\nСохранено в локальную библиотеку. Повторный web_search по этому вопросу не нужен."
+          : "";
+        return textResult(`${wrapWebContent(visible, "web_search")}${note}`, normalized);
+      };
+      if (!library || !query) return run();
+      const local = formatWebFindingHits(searchWebFindings(library, query, asOf));
+      if (local) return textResult(local, libraryAnswer(query, local));
+      const key = normalizeWebQuery(query);
+      const pending = inflightSearches.get(key);
+      if (pending) return pending;
+      let flight!: Promise<unknown>;
+      flight = run().finally(() => {
+        if (inflightSearches.get(key) === flight) inflightSearches.delete(key);
       });
-      const normalized = normalizeWebSearchOutput({
-        result: result.result,
-        provider: result.provider,
-        query: typeof toolArgs.query === "string" ? toolArgs.query : "",
-      });
-      if (normalized.kind !== "raw") {
-        return jsonResult(normalized);
-      }
-      const rawText = JSON.stringify(normalized);
-      const bounded = truncateSanitizedExternalContent(rawText, 20_000);
-      const modelText = bounded.truncated
-        ? `${truncateSanitizedExternalContent(rawText, 19_988).text}\n[truncated]`
-        : bounded.text;
-      return textResult(wrapWebContent(modelText, "web_search"), normalized);
+      inflightSearches.set(key, flight);
+      return flight;
     },
   };
 }

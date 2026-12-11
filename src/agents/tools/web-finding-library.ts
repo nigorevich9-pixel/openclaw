@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DAILY = /today|сегодня|featured|афиш|билет|расписан|\bцен\b|концерт|показ|мюзикл/i;
 
 export type WebFinding = {
@@ -50,7 +50,13 @@ export function isSearchEngineResultsUrl(raw: string): boolean {
 
 export function freshUntilFor(query: string, retrieved: string): string {
   const days = DAILY.test(query) ? 1 : 14;
-  const [year, month, day] = retrieved.split("-").map(Number);
+  const match = DATE.exec(retrieved);
+  const year = Number(match?.[1]);
+  const month = Number(match?.[2]);
+  const day = Number(match?.[3]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    throw new Error("retrieved date must be YYYY-MM-DD");
+  }
   const date = new Date(Date.UTC(year, month - 1, day));
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
@@ -257,9 +263,11 @@ export function publicHttpUrl(value: string): string | null {
   }
   const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
-    const parts = ipv4.slice(1).map(Number);
-    if (parts.some((part) => part > 255)) return null;
-    const [a, b] = parts;
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    const c = Number(ipv4[3]);
+    const d = Number(ipv4[4]);
+    if ([a, b, c, d].some((part) => !Number.isInteger(part) || part > 255)) return null;
     const privateAddress =
       a === 0 ||
       a === 10 ||

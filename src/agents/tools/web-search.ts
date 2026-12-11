@@ -1,3 +1,4 @@
+import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { WebSearchProviderToolExecutionContext } from "../../plugins/web-provider-types.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
@@ -87,7 +88,7 @@ function isWebSearchDisabled(config?: OpenClawConfig): boolean {
 }
 
 const MODEL_SEARCH_TEXT_CHARS = 8_000;
-const inflightSearches = new Map<string, Promise<unknown>>();
+const inflightSearches = new Map<string, Promise<AgentToolResult<unknown>>>();
 
 function libraryAnswer(query: string, text: string) {
   const source = text.match(/Source: (https?:\/\/\S+)/)?.[1];
@@ -217,7 +218,7 @@ export function createWebSearchTool(options?: {
       const key = normalizeWebQuery(query);
       const pending = inflightSearches.get(key);
       if (pending) return pending;
-      let flight!: Promise<unknown>;
+      let flight!: Promise<AgentToolResult<unknown>>;
       flight = run().finally(() => {
         if (inflightSearches.get(key) === flight) inflightSearches.delete(key);
       });

@@ -13,13 +13,16 @@ import { runWebSearch } from "../../web-search/runtime.js";
 import type { AnyAgentTool } from "./common.js";
 import { asToolParamsRecord, jsonResult, textResult } from "./common.js";
 import {
+  CITE_SOURCES,
   compactProviderAnswer,
   findingLibraryPath,
   formatWebFindingHits,
   freshUntilFor,
   normalizeWebQuery,
+  readVolatility,
   saveWebFinding,
   searchWebFindings,
+  sourceBlock,
 } from "./web-finding-library.js";
 import { normalizeWebSearchOutput, WebSearchOutputSchema } from "./web-search-output.js";
 import { MAX_SEARCH_COUNT } from "./web-search-provider-common.js";
@@ -30,6 +33,17 @@ const WebSearchSchema = {
   required: ["query"],
   properties: {
     query: { type: "string", description: "Search query." },
+    volatility: {
+      type: "string",
+      enum: ["static", "dynamic"],
+      description:
+        "dynamic: events, prices, schedules, and news, kept 1 day. static: documentation and stable reference pages, kept 30 days.",
+    },
+    force: {
+      type: "boolean",
+      description:
+        "Skip the finding library and search the provider even when a fresh card exists. Use when the user wants a live check.",
+    },
     count: {
       type: "number",
       description: "Result count.",
@@ -90,14 +104,27 @@ function isWebSearchDisabled(config?: OpenClawConfig): boolean {
 const MODEL_SEARCH_TEXT_CHARS = 8_000;
 const inflightSearches = new Map<string, Promise<AgentToolResult<unknown>>>();
 
-function libraryAnswer(query: string, text: string) {
-  const source = text.match(/Source: (https?:\/\/\S+)/)?.[1];
+function libraryAnswer(
+  query: string,
+  text: string,
+  hits: Array<{ title: string; source: string; sources: string[] }>,
+) {
+  const citations: Array<{ url: string; title?: string }> = [];
+  const seen = new Set<string>();
+  for (const hit of hits) {
+    const urls = hit.sources.length ? hit.sources : hit.source ? [hit.source] : [];
+    for (const url of urls) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      citations.push(hit.title ? { url, title: hit.title } : { url });
+    }
+  }
   return {
     kind: "answer" as const,
     provider: "web-library",
     query,
     content: text,
-    ...(source ? { citations: [{ url: source }] } : {}),
+    ...(citations.length ? { citations } : {}),
     externalContent: {
       untrusted: true as const,
       source: "web_search" as const,
@@ -127,7 +154,7 @@ export function createWebSearchTool(options?: {
     name: "web_search",
     resultContentSource: "network",
     description:
-      "Search the web once. A configured finding library is checked first and does not spend a provider request when a fresh hit exists. A new result is saved automatically. Pass one query. Do not repeat it and do not open search-engine result pages. Supports freshness and date-range filters (freshness, date_after/date_before) and domain filtering (domain_filter).",
+      "Search the web once. Pass volatility dynamic for events, prices, schedules, and news (kept 1 day) or static for documentation and stable pages (kept 30 days). Pass force true when the user wants a live check: that skips the finding library and spends a provider request. A fresh library hit does not spend a request. A new result is saved with its retrieval time and source links. The user-facing answer must list every source URL, one per line. Pass one query. Do not repeat it and do not open search-engine result pages.",
     parameters: WebSearchSchema,
     outputSchema: WebSearchOutputSchema,
     execute: async (_toolCallId, args, signal) => {
@@ -154,10 +181,15 @@ export function createWebSearchTool(options?: {
         );
       }
       const toolArgs = { ...asToolParamsRecord(args) };
+      const volatility = readVolatility(toolArgs.volatility);
+      const force = toolArgs.force === true || toolArgs.force === "true" || toolArgs.force === 1;
+      delete toolArgs.volatility;
+      delete toolArgs.force;
       if (typeof toolArgs.count === "number" && toolArgs.count > 5) toolArgs.count = 5;
       const query = typeof toolArgs.query === "string" ? toolArgs.query.trim() : "";
       const library = findingLibraryPath(config);
       const asOf = new Date().toISOString().slice(0, 10);
+      const retrievedAt = new Date().toISOString();
       const run = async () => {
         const result = await runWebSearch({
           config,
@@ -192,8 +224,11 @@ export function createWebSearchTool(options?: {
               title: query,
               fact: compact.fact,
               source: compact.source,
+              sources: compact.sources,
               retrieved: asOf,
-              freshUntil: freshUntilFor(query, asOf),
+              retrievedAt,
+              freshUntil: freshUntilFor(query, asOf, volatility),
+              ...(volatility ? { volatility } : {}),
             }),
           );
         }
@@ -207,14 +242,20 @@ export function createWebSearchTool(options?: {
         }
         const visible =
           compact?.text ?? JSON.stringify(normalized).slice(0, MODEL_SEARCH_TEXT_CHARS);
-        const note = saved
-          ? "\nСохранено в локальную библиотеку. Повторный web_search по этому вопросу не нужен."
+        const links = compact?.sources.length
+          ? `\n${sourceBlock({ source: compact.source, sources: compact.sources })}\n${CITE_SOURCES}`
           : "";
-        return textResult(`${wrapWebContent(visible, "web_search")}${note}`, normalized);
+        const note = saved
+          ? "\nСохранено в локальную библиотеку. Повторный web_search по этому вопросу не нужен, пока FreshUntil не наступил."
+          : "";
+        return textResult(`${wrapWebContent(visible, "web_search")}${links}${note}`, normalized);
       };
       if (!library || !query) return run();
-      const local = formatWebFindingHits(searchWebFindings(library, query, asOf));
-      if (local) return textResult(local, libraryAnswer(query, local));
+      if (!force) {
+        const hits = searchWebFindings(library, query, asOf);
+        const local = formatWebFindingHits(hits);
+        if (local) return textResult(local, libraryAnswer(query, local, hits));
+      }
       const key = normalizeWebQuery(query);
       const pending = inflightSearches.get(key);
       if (pending) return pending;

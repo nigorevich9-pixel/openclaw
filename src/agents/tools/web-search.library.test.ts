@@ -61,7 +61,7 @@ it("answers from a fresh finding and does not call the provider", async () => {
     fact: "12 декабря 2026, 13:00, МДМ",
     source: "https://msk.kassir.ru/teatr/vsyo-budet-chelentano",
     retrieved: "2026-12-11",
-    freshUntil: "2026-12-12",
+    freshUntil: "2027-12-12",
   });
   const result = await tool(library)?.execute("call", { query: "билеты Челентано Москва" });
   expect(mocks.runWebSearch).not.toHaveBeenCalled();
@@ -111,6 +111,8 @@ it("saves one provider result and shares an in-flight duplicate", async () => {
   const again = await search?.execute("three", { query: "билеты Челентано Москва" });
   expect(mocks.runWebSearch).toHaveBeenCalledTimes(1);
   expect(textOf(again)).toContain("LOCAL_WEB_FINDING");
+  expect(textOf(again)).toContain("https://example.com/chelentano");
+  expect(textOf(left)).toContain("https://example.com/chelentano");
 
   if (existsSync(studioSearch)) {
     const found = execFileSync(
@@ -121,4 +123,44 @@ it("saves one provider result and shares an in-flight duplicate", async () => {
     expect(found).toContain("13:00");
     expect(found).not.toContain("NO_FRESH_WEB_FINDING");
   }
+});
+
+it("ignores a fresh card when force is set and stores the new links", async () => {
+  const library = mkdtempSync(path.join(tmpdir(), "web-search-force-"));
+  const { saveWebFinding } = await import("./web-finding-library.js");
+  saveWebFinding({
+    library,
+    query: "Челентано афиша Москва",
+    fact: "старая афиша",
+    source: "https://example.com/old",
+    retrieved: "2026-12-11",
+    freshUntil: "2026-12-20",
+  });
+  mocks.runWebSearch.mockResolvedValue({
+    provider: "brave",
+    result: {
+      results: [
+        { title: "Новая афиша", url: "https://example.com/new", snippet: "18:00" },
+        { title: "Ещё дата", url: "https://example.com/more", snippet: "19:00" },
+      ],
+    },
+  });
+  const search = tool(library);
+  const result = await search?.execute("force", {
+    query: "Челентано афиша Москва",
+    volatility: "dynamic",
+    force: true,
+  });
+  expect(mocks.runWebSearch).toHaveBeenCalledTimes(1);
+  const passed = mocks.runWebSearch.mock.calls[0]?.[0] as { args?: Record<string, unknown> };
+  expect(passed.args?.force).toBeUndefined();
+  expect(passed.args?.volatility).toBeUndefined();
+  expect(textOf(result)).toContain("18:00");
+  expect(textOf(result)).toContain("https://example.com/new");
+  expect(textOf(result)).toContain("https://example.com/more");
+  const again = await search?.execute("after", { query: "билеты Челентано Москва" });
+  expect(mocks.runWebSearch).toHaveBeenCalledTimes(1);
+  expect(textOf(again)).toContain("LOCAL_WEB_FINDING");
+  expect(textOf(again)).toContain("https://example.com/more");
+  expect(textOf(again)).not.toContain("старая афиша");
 });

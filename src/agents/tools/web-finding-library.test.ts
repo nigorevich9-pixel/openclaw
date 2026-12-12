@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -64,6 +64,55 @@ describe("web finding library", () => {
   it("treats ticket questions as fresh for one day", () => {
     expect(freshUntilFor("билеты на мюзикл", "2026-12-11")).toBe("2026-12-12");
     expect(freshUntilFor("Unity canvas recipe", "2026-12-11")).toBe("2026-12-25");
+  });
+
+  it("uses the caller volatility instead of the query heuristic", () => {
+    expect(freshUntilFor("Unity canvas recipe", "2026-12-11", "dynamic")).toBe("2026-12-12");
+    expect(freshUntilFor("билеты на мюзикл", "2026-12-11", "static")).toBe("2027-01-10");
+  });
+
+  it("keeps every public source and the retrieval time", () => {
+    const library = mkdtempSync(path.join(tmpdir(), "web-findings-"));
+    saveWebFinding({
+      library,
+      query: "Челентано афиша",
+      fact: "13:00 в МДМ",
+      source: "https://example.com/a",
+      sources: ["https://example.com/b", "http://127.0.0.1/no"],
+      retrieved: "2026-12-12",
+      retrievedAt: "2026-12-12T12:49:36.000Z",
+      freshUntil: "2026-12-13",
+      volatility: "dynamic",
+    });
+    const text = formatWebFindingHits(searchWebFindings(library, "Челентано афиша", "2026-12-12"));
+    expect(text).toContain("https://example.com/a");
+    expect(text).toContain("https://example.com/b");
+    expect(text).not.toContain("127.0.0.1");
+    expect(text).toContain("RetrievedAt: 2026-12-12T12:49:36.000Z");
+    expect(text).toContain("Volatility: dynamic");
+    expect(text).toContain("отдельной строкой");
+  });
+
+  it("recovers links from an older card that stored them inside the fact", () => {
+    const library = mkdtempSync(path.join(tmpdir(), "web-findings-"));
+    writeFileSync(
+      path.join(library, "old.md"),
+      [
+        "# Old show",
+        "",
+        "Tags: web",
+        "Query: old show tickets",
+        "Retrieved: 2026-12-12",
+        "FreshUntil: 2026-12-13",
+        "Source: https://example.com/a",
+        "Fact: see https://example.com/b for the time",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const text = formatWebFindingHits(searchWebFindings(library, "old show tickets", "2026-12-12"));
+    expect(text).toContain("- https://example.com/a");
+    expect(text).toContain("- https://example.com/b");
   });
 
   it("recognizes search-engine result pages and the configured library", () => {

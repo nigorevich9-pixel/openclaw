@@ -47,6 +47,7 @@ import {
   workflowNextInstruction,
 } from "./src/logic.js";
 import { managerBlockReason } from "./src/manager-policy.js";
+import { observerPlanTool } from "./src/observer-plan.js";
 import { findRegisteredPlayerWindow } from "./src/player-window.js";
 import { recoverTool } from "./src/recover-tool.js";
 import {
@@ -99,6 +100,7 @@ export default definePluginEntry({
     api.registerTool(executeScriptTool(), { name: "unity_execute_script" });
     api.registerTool(buildWindowsTool(), { name: "unity_build_windows" });
     api.registerTool((ctx) => prepareBuildTool(ctx), { name: "unity_prepare_build" });
+    api.registerTool(observerPlanTool, { name: "observer_plan" });
     api.registerTool(inspectTool(), { name: "workflow_inspect" });
     api.registerTool((ctx) => recoverTool(ctx), { name: "workflow_recover" });
 

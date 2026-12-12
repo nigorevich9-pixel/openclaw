@@ -12,6 +12,7 @@
       "unity_execute_script",
       "unity_build_windows",
       "unity_prepare_build",
+      "unity_kb_search",
       "workflow_inspect",
       "workflow_recover"
     ]

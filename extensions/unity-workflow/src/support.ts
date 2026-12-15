@@ -416,6 +416,14 @@ export function textOf(result: unknown): string {
   }
   if (value.result && typeof value.result === "object") return textOf(value.result);
   try {
+    // Historical state must not supply diagnostics for the current tool call.
+    // Preserve the full state in the agent's original reply.
+    if (typeof value.ok === "boolean" && recordValue(value.state)) {
+      return JSON.stringify({ ...value, state: undefined, finalReceipt: undefined }).slice(
+        0,
+        12000,
+      );
+    }
     return JSON.stringify(result).slice(0, 12000);
   } catch {
     return "";

@@ -78,6 +78,39 @@ test("manager can delegate and write acceptance criteria before physical creatio
     ),
   );
 });
+test("manager can read and update Knowledge memory before QA passes", () => {
+  for (const tool of [
+    "knowledge_grep",
+    "knowledge_record",
+    "knowledge_remember",
+    "knowledge_save_page",
+    "knowledge_correct",
+    "knowledge_supersede",
+  ]) {
+    assert.equal(managerBlockReason(tool, {}, state), undefined, tool);
+    assert.equal(
+      managerBlockReason("dispatch_action", { id: "plugin:knowledge:" + tool, args: {} }, state),
+      undefined,
+      tool,
+    );
+  }
+  assert.equal(
+    managerBlockReason(
+      "knowledge_remember",
+      {
+        requestId: "7f3a1c2e-9b4d-4e8a-a1f6-2c5d8e3b7a94",
+        attribution: "Manager session",
+        excerpt: "QA passed",
+        items: [{ kind: "event", text: "QA passed", subject: "qwen4-6" }],
+      },
+      state,
+    ),
+    undefined,
+  );
+  for (const tool of ["knowledge_attach_file", "knowledge_attach", "knowledge_publish_batch"]) {
+    assert.match(managerBlockReason(tool, {}, state) ?? "", /orchestration-only/, tool);
+  }
+});
 test("only verified QA permits manager knowledge-base updates, not implementation", () => {
   const params = {
     path: path.resolve("D:/Projects/unity-game-studio/knowledge-base/projects/new-game.md"),

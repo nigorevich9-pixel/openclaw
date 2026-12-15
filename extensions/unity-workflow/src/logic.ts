@@ -639,6 +639,7 @@ function apply(state: WorkflowState, request: AdvanceRequest, facts: AdvanceFact
   }
   if (request.stage === "QA_PASSED") {
     next.qaVerified = true;
+    next.lastError = undefined;
     next.qaFrame = request.beforeScreenshot;
     next.qaInfrastructureFailures = 0;
     next.qaRejectionCode = undefined;

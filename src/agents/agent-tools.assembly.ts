@@ -328,23 +328,24 @@ export function* assembleOpenClawCodingTools(
           },
         }
       : [];
+  const gameWindowComputer = readGameWindowComputerGrant(
+    options?.config,
+    executionAgentId,
+    executionSessionKey,
+  );
   const sessionToolAccess = prepareSessionPortalToolAccess({
     ...options,
     sessionKey: executionSessionKey,
     agentId: executionAgentId,
     sandboxed: Boolean(sandbox),
     cronSelfRemoveOnlyJobId,
+    gameWindowGranted: gameWindowComputer !== undefined,
   });
   const { sessionPortalTarget, cronCreatorAuthorityResolver } = sessionToolAccess;
   // An ingress turn without a self scope gets no automations tool.
   const ownerOnlyCoreToolDenylist = automationsScope.denied
     ? [...sessionToolAccess.ownerOnlyCoreToolDenylist, AUTOMATIONS_TOOL_NAME]
     : sessionToolAccess.ownerOnlyCoreToolDenylist;
-  const gameWindowComputer = readGameWindowComputerGrant(
-    options?.config,
-    executionAgentId,
-    executionSessionKey,
-  );
   const turnOwnerOnlyDenylist = ownerOnlyDenylistForTurn(
     ownerOnlyCoreToolDenylist,
     gameWindowComputer !== undefined,

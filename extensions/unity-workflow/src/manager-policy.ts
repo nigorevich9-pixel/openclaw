@@ -4,6 +4,35 @@ import { workflowDir } from "./io.js";
 import { workflowNextInstruction, type WorkflowState } from "./logic.js";
 import { nested, shellCommand, stringValue } from "./support.js";
 
+// Shared Knowledge memory. The manager records outcomes and reads them on later
+// runs. Workspace file ingestion and bulk publish stay blocked.
+const MANAGER_KNOWLEDGE = new Set([
+  "knowledge_status",
+  "knowledge_grep",
+  "knowledge_lookup",
+  "knowledge_record",
+  "knowledge_records",
+  "knowledge_connections",
+  "knowledge_history",
+  "knowledge_timeline",
+  "knowledge_chronicle_day",
+  "knowledge_chronicle_since",
+  "knowledge_chronicle_last_seen",
+  "knowledge_ontology",
+  "knowledge_diagnostics",
+  "knowledge_evidence_read",
+  "knowledge_mutation",
+  "knowledge_revision",
+  "knowledge_remember",
+  "knowledge_correct",
+  "knowledge_supersede",
+  "knowledge_withdraw",
+  "knowledge_resume",
+  "knowledge_save_page",
+  "knowledge_create_claim",
+  "knowledge_edit_body",
+]);
+
 // Manager owns orchestration and acceptance, never production execution.
 export function managerBlockReason(
   tool: string,
@@ -43,7 +72,8 @@ export function managerBlockReason(
       "session_status",
       "tool_search",
       "tool_describe",
-    ].includes(action ?? "")
+    ].includes(action ?? "") ||
+    MANAGER_KNOWLEDGE.has(action ?? "")
   )
     return;
   if (state && (action === "write" || action === "edit")) {
@@ -70,5 +100,5 @@ export function managerBlockReason(
       }
     }
   }
-  return "Manager is orchestration-only: delegate project creation, code, shell commands, knowledge searches and testing to Developer or QA. Use workflow_inspect, child reports and external acceptance/progress files.";
+  return "Manager is orchestration-only: delegate project creation, code, shell commands and testing to Developer or QA. Use workflow_inspect, child reports, external acceptance/progress files, and Knowledge memory (knowledge_remember, knowledge_grep).";
 }

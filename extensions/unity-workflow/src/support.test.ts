@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { observeFailure } from "./failure-policy.ts";
 import {
   criteriaProductRoot,
   wake,
@@ -9,7 +10,30 @@ import {
   prepareSpawnTask,
   requestedUnityRoot,
   spawnOf,
+  textOf,
 } from "./support.ts";
+
+test("workflow replies classify current score evidence, never a prior window failure", () => {
+  const state = { lastError: "COMPUTER_STALE_OBSERVATION" };
+  const result = jsonResult({
+    ok: false,
+    reason: "Interactive score evidence requires two fresh screenshots and score +1.",
+    state,
+  });
+  const payload = JSON.parse(result.content[0]!.text);
+  assert.equal(payload.errorCode, "QA_SCORE_EVIDENCE_REQUIRED");
+  assert.match(payload.hint, /one click/);
+  assert.deepEqual(payload.state, state);
+  for (const [reply, expected] of [
+    [result, "QA_SCORE_EVIDENCE_REQUIRED"],
+    [jsonResult({ ok: true, state }), undefined],
+    [jsonResult({ ok: false, reason: "QA buildId mismatch.", state }), undefined],
+  ] as const) {
+    const wrapped = { tool: { name: "workflow_advance" }, result: { content: reply.content } };
+    const text = textOf({ content: [{ text: JSON.stringify(wrapped) }] });
+    assert.equal(observeFailure("dispatch_action", text)?.code, expected);
+  }
+});
 
 test("failed tool output contains the recovery recipe and retry limit", () => {
   const result = jsonResult({ ok: false, output: "Error: EDITOR_NOT_READY" });

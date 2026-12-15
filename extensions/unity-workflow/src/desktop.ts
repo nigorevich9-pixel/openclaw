@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export type UnityProcess = {
   pid: number;
   sessionId: number;
@@ -224,6 +226,33 @@ export async function decideUnityDesktop(input: {
       blockReason:
         "Do not launch Unity.exe directly or via Start-Process. Use unity projects open with the assigned absolute root; the controller routes it to the interactive node and bounds the command to 35 seconds. Then use the editor diagnostic script.",
     };
+  }
+  // The CLI returns the entire PNG as text unless it receives --output-path.
+  if (UNITY_EXECUTABLE.test(input.command) && /\bcapture\s+game_view\b/i.test(input.command)) {
+    const captures = input.command.split(/\bcapture\s+game_view\b/i).slice(1);
+    for (const tail of captures) {
+      const options = tail.split(/[;&|\r\n]/, 1)[0] ?? "";
+      if (/(?:^|\s)(?:--help|-h)\b/i.test(options)) continue;
+      const inline = /--include-inline-image\b(?!(?:=|\s+)false\b)/i.test(options);
+      if (!inline && /--output-path(?:=|\s+)\S/i.test(options)) continue;
+      // Only append to a standalone CLI invocation, never to a shell pipeline or wrapper.
+      if (
+        inline ||
+        captures.length !== 1 ||
+        !/^\s*unity(?:\.exe)?\s+(?:--non-interactive\s+)?command\s+/i.test(input.command) ||
+        /[;&|<>\r\n#\x60()]/.test(input.command)
+      ) {
+        return {
+          blockReason:
+            "Run Unity capture game_view separately with --output-path Logs/frame.png and omit --include-inline-image. Open savedPath with view_image.",
+        };
+      }
+      const command =
+        input.command.trimEnd() + " --output-path Logs/game-view-" + randomUUID() + ".png";
+      if (input.toolName === "exec") return { params: { command } };
+      const key = input.params.args ? "args" : "arguments";
+      return { params: { [key]: { ...(input.params[key] as Record<string, unknown>), command } } };
+    }
   }
   const kind = unityCommandKind(input.command);
   if (!kind) {

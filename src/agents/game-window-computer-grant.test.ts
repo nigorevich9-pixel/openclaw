@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayOwnerOnlyToolDenylist } from "../security/dangerous-tools.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { projectConversationToolNames } from "./conversation-tool-policy-pipeline.js";
 import {
@@ -8,6 +9,7 @@ import {
   ownerOnlyDenylistForTurn,
   readGameWindowComputerGrant,
 } from "./game-window-computer-admission.js";
+import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js";
 
 const inherited = ["computer", "nodes", "gateway", "exec"];
 const qaSession = "agent:qa:subagent:run";
@@ -163,5 +165,38 @@ describe("game window computer grant", () => {
     expect(
       admitGameWindowInheritedPolicy(undefined, "qa", sessionKey, { deny: ["computer"] })?.deny,
     ).toEqual(["computer"]);
+  });
+
+  it("skips the owner-sender check for computer on a granted turn and keeps it for other tools", () => {
+    const authority = createTestOperatorAuthority({
+      profileId: "authenticated-person",
+      scopes: ["operator.admin"],
+    });
+    const granted = prepareSessionPortalToolAccess({
+      senderIsOwner: false,
+      pluginExecutionAuthority: authority,
+      sandboxed: false,
+      sessionKey: qaSession,
+      agentId: "qa",
+      gameWindowGranted: true,
+    });
+    expect(granted.ownerOnlyCoreToolDenylist).toEqual(
+      expect.arrayContaining(["computer", "nodes"]),
+    );
+    expect(granted.ownerToolCurrentAssertion?.("computer")).toBeUndefined();
+    expect(() => granted.ownerToolCurrentAssertion?.("nodes")?.()).toThrow(
+      /nodes requires current owner-level tool authority/,
+    );
+
+    const ungated = prepareSessionPortalToolAccess({
+      senderIsOwner: false,
+      pluginExecutionAuthority: authority,
+      sandboxed: false,
+      sessionKey: qaSession,
+      agentId: "qa",
+    });
+    expect(() => ungated.ownerToolCurrentAssertion?.("computer")?.()).toThrow(
+      /computer requires current owner-level tool authority/,
+    );
   });
 });

@@ -30,6 +30,12 @@ export function prepareSessionPortalToolAccess(input: {
   sandboxed: boolean;
   runId?: string;
   cronSelfRemoveOnlyJobId?: string;
+  /**
+   * The current turn has the owner game-window grant. `computer` then uses that
+   * window scope instead of the owner-sender check. The denylist copied to
+   * children still contains `computer`.
+   */
+  gameWindowGranted?: boolean;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
   // A scheduled run gets its self-scoped tool, not sender/administrator authority.
@@ -58,12 +64,15 @@ export function prepareSessionPortalToolAccess(input: {
     operatorAuthority,
     input.isTurnTainted?.(),
   ).filter((name) => !hasIndependentAuthority(name));
+  // The game-window grant is turn-local. Leaving `computer` on the denylist
+  // keeps descendants from inheriting desktop control.
+  const gameWindowTurn = input.gameWindowGranted === true;
   return {
     sessionPortalTarget,
     ownerOnlyCoreToolDenylist,
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
-          hasIndependentAuthority(toolName)
+          hasIndependentAuthority(toolName) || (toolName === "computer" && gameWindowTurn)
             ? undefined
             : () =>
                 assertGatewayOwnerToolAuthority(

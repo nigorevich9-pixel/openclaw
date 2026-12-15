@@ -226,6 +226,18 @@ test("five repeated deferred eval failures block only the failed operation", () 
   assert.equal(repeatBlockReason(state, "unity_build_windows"), null);
 });
 
+test("only accepted QA clears the previous infrastructure error", () => {
+  const built = advance(emptyState("game"), { stage: "BUILD_VERIFIED" }, facts());
+  const state = { ...built.state, lastError: "COMPUTER_STALE_OBSERVATION" };
+  const request = { stage: "QA_PASSED" as const, passed: true, beforeScreenshot: "shot.png" };
+  const rejected = advance(state, request, facts({ beforeExists: false }));
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.state.lastError, state.lastError);
+  const accepted = advance(rejected.state, request, facts());
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.state.lastError, undefined);
+});
+
 test("QA pass accepts a later non-source commit and still rejects Unity source drift", () => {
   const built = advance(emptyState("game"), { stage: "BUILD_VERIFIED" }, facts());
   assert.equal(built.ok, true);

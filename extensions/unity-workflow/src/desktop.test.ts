@@ -29,6 +29,46 @@ const desktop: DesktopSnapshot = {
   ],
 };
 
+test("Game View captures request unique PNG files instead of inline CLI output", async () => {
+  const raw =
+    'unity --non-interactive command --project-path "D:/Projects/Game 2" capture game_view --source camera --overlay true';
+  const run = (command: string, key?: string) =>
+    decideUnityDesktop({
+      command,
+      toolName: key ? "dispatch_action" : "exec",
+      params: key ? { id: "exec", [key]: { command, host: "node" } } : { command },
+      readDesktop: async () => desktop,
+      listNodes: async () => [],
+      stopOffscreen: async () => {},
+    });
+  const first = (await run(raw)).params?.command;
+  assert.equal(typeof first, "string");
+  assert.ok(String(first).startsWith(raw + " --output-path Logs/"));
+  assert.match(String(first), /game-view-[\da-f-]+\.png$/);
+  assert.notEqual((await run(raw)).params?.command, first);
+  for (const key of ["args", "arguments"]) {
+    const args = (await run(raw, key)).params?.[key] as Record<string, unknown>;
+    assert.equal(args.host, "node");
+    assert.match(String(args.command), /--output-path Logs\/game-view-/);
+  }
+  const saved = raw + ' --output-path "Logs/before frame.png"';
+  for (const command of [
+    saved,
+    saved + " 2>&1 | Select-Object -First 8",
+    raw + " --help",
+    "unity command scene get_hierarchy",
+  ]) {
+    assert.deepEqual(await run(command), {});
+  }
+  for (const command of [
+    raw + " | Out-String",
+    saved + " --include-inline-image true",
+    raw + "; " + saved,
+  ]) {
+    assert.match((await run(command)).blockReason ?? "", /--output-path/);
+  }
+});
+
 test("unity open and status waits are classified, other commands are not", () => {
   assert.equal(unityCommandKind('unity projects open "D:\\Projects\\Project 2"'), "launch");
   assert.equal(unityCommandKind("unity open D:\\Projects\\Project2"), "launch");

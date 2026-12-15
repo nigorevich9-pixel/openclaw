@@ -42,6 +42,12 @@ export function observeFailure(
   )
     return null;
   if (
+    /"ok":false/.test(text) &&
+    /"reason":"(?:Interactive score evidence requires|QA score evidence is required)/.test(text)
+  ) {
+    return { toolName, code: "QA_SCORE_EVIDENCE_REQUIRED", command };
+  }
+  if (
     !/error|failed|exception|invalid|safe mode|save scene|unknown|notarget|unavailable|already exists|did not complete|timed out|не найден|компилирует|неизвестный/i.test(
       text,
     )
@@ -80,6 +86,8 @@ export function immediateBlockReason(command: string): string | null {
 
 export function failureHint(code: string): string {
   const hints: Record<string, string> = {
+    QA_SCORE_EVIDENCE_REQUIRED:
+      "Use the same verified build. If stopped, relaunch via the QA launcher and repeat window preflight. Capture and inspect two fresh PNGs immediately before and after one click that adds 1. Submit both paths with the actual scoreBefore and scoreAfter. Report other clicks in interactionEvidence.",
     CS1503:
       "Check the exact method signature. For scenes: EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);",
     CS0117:

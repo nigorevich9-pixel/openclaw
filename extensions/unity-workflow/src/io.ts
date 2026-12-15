@@ -220,6 +220,78 @@ export async function gitDirty(projectPath: string): Promise<boolean> {
   return result.code !== 0 || result.stdout.trim().length > 0;
 }
 
+// QA only. Keep the index, build registration and editor self-test strict.
+async function onlyEditorCleanup(root: string, head: string): Promise<boolean> {
+  const player = "ProjectSettings/ProjectSettings.asset";
+  const learn = "ProjectSettings/Packages/com.unity.learn.iet-framework/Settings.json";
+  const git = (...args: string[]) => runCommand("git", ["-C", root, ...args], 15_000);
+  const status = await git(
+    "status",
+    "--porcelain",
+    "--untracked-files=all",
+    "--",
+    "Assets",
+    "Packages",
+    "ProjectSettings",
+  );
+  const changes = status.stdout.trimEnd().split(/\r?\n/);
+  if (
+    status.code !== 0 ||
+    !changes.every((line) => line === " M " + player || line === " M " + learn)
+  ) {
+    return false;
+  }
+  const committed = async (file: string) => {
+    const result = await git("show", head + ":" + file);
+    if (result.code !== 0) {
+      throw new Error("Missing committed Unity settings");
+    }
+    return result.stdout.replaceAll("\r\n", "\n");
+  };
+  try {
+    for (const change of changes) {
+      const file = change.slice(3);
+      const original = await committed(file);
+      const current = (await readFile(path.join(root, file), "utf8")).replaceAll("\r\n", "\n");
+      if (file === player) {
+        // The Input System build provider removes its temporary preload after building.
+        const editor = await committed("ProjectSettings/EditorBuildSettings.asset");
+        const action =
+          /^ {4}com\.unity\.input\.settings\.actions: (\{fileID: -?\d+, guid: [a-f0-9]{32}, type: 3\})$/m.exec(
+            editor,
+          )?.[1];
+        if (!action) {
+          return false;
+        }
+        const expected = original.replace(
+          /^ {2}preloadedAssets:\n {2}- [^\n]+$(?!\n {2}-)/m,
+          (line) => (line === "  preloadedAssets:\n  - " + action ? "  preloadedAssets: []" : line),
+        );
+        if (original === expected || expected !== current) {
+          return false;
+        }
+      } else {
+        const entries = ["IET.DataMigrationV6", "IET.DisplayWelcomeDialogOnStartup"].map((key) => ({
+          type: "System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089",
+          key,
+          value: '{"m_Value":true}',
+        }));
+        const dictionary = (values: typeof entries) =>
+          JSON.stringify({ m_Dictionary: { m_DictionaryValues: values } });
+        if (
+          JSON.stringify(JSON.parse(original)) !== dictionary([]) ||
+          JSON.stringify(JSON.parse(current)) !== dictionary(entries)
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function sameUnitySource(
   projectPath: string,
   before: string,
@@ -384,6 +456,11 @@ export async function collectFacts(input: {
     headSha: head,
     sourceMatchesBuildCommit,
     worktreeDirty: dirty,
+    editorCleanupOnly:
+      dirty &&
+      head !== undefined &&
+      head === input.buildCommit &&
+      (await onlyEditorCleanup(input.projectPath, head)),
     exeExists,
     dataExists,
     exeSize: exeStat?.size ?? 0,

@@ -176,6 +176,7 @@ export type AdvanceFacts = {
   /** True when Assets, Packages and ProjectSettings match the verified build commit. */
   sourceMatchesBuildCommit?: boolean;
   worktreeDirty: boolean;
+  editorCleanupOnly?: boolean;
   exeExists: boolean;
   dataExists: boolean;
   exeSize: number;
@@ -559,8 +560,12 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
         return "The exe hash does not match the verified build.";
       }
       // A later commit that does not change Assets, Packages, or ProjectSettings still matches the built player.
+      if (facts.worktreeDirty && !(facts.editorCleanupOnly && facts.headSha === state.commitSha)) {
+        return "Uncommitted Unity source changes. Manager/Developer must inspect git status --short -- Assets Packages ProjectSettings and rebuild if source changed. QA must not modify Git.";
+      }
       if (
-        facts.worktreeDirty ||
+        !facts.headSha ||
+        !state.commitSha ||
         (facts.headSha !== state.commitSha && facts.sourceMatchesBuildCommit !== true)
       ) {
         return "Unity source at HEAD does not match the verified build. Do not checkout or reset the repository to the build commit. Rebuild from the current Assets, Packages and ProjectSettings.";

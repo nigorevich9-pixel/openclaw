@@ -247,6 +247,16 @@ test("QA pass accepts a later non-source commit and still rejects Unity source d
     beforeScreenshot: "shot.png",
     buildId: "build-1",
   };
+  const cleanup = { worktreeDirty: true, editorCleanupOnly: true };
+  assert.equal(advance(built.state, request, facts(cleanup)).ok, true);
+  assert.equal(
+    advance(
+      built.state,
+      request,
+      facts({ ...cleanup, headSha: "other", sourceMatchesBuildCommit: true }),
+    ).ok,
+    false,
+  );
   const passed = advance(
     built.state,
     request,

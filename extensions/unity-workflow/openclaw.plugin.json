@@ -17,6 +17,12 @@
       "workflow_recover"
     ]
   },
+  "toolMetadata": {
+    "observer_plan": {
+      "profiles": ["coding"],
+      "sideEffecting": true
+    }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

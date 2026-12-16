@@ -1,30 +1,18 @@
-import { appendFile, mkdir, readFile, readdir, rmdir, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
-import { playerSettingsMatch, targetViewport, viewportProblem } from "./build-preflight.js";
+import { targetViewport, viewportProblem } from "./build-preflight.js";
 import { qaRejection } from "./developer-recovery.js";
 import { PINNED_EDITOR, editorVersionError, projectVersionError } from "./editor-version.js";
-import {
-  hasVisualCriteria,
-  interactionRequirements,
-  sceneHashes,
-  sameSceneHashes,
-} from "./evidence.js";
-import {
-  approvedBuildReceipt,
-  developerBuildReceipt,
-  writeDeveloperHandoff,
-} from "./finalization.js";
+import { hasVisualCriteria, interactionRequirements, sceneHashes } from "./evidence.js";
+import { approvedBuildReceipt } from "./finalization.js";
 import {
   collectFacts,
-  dataDirForExe,
   fileExists,
   gitOk,
   gitHead,
-  gitDirty,
   sameUnitySource,
-  sha256File,
   resolveInside,
   loadState,
   runCommand,
@@ -33,7 +21,7 @@ import {
   readEditorVersion,
 } from "./io.js";
 import { developerRecipes, knowledgeAdvice } from "./knowledge.js";
-import { advance, clearAfterCompile, markDeveloperProgress } from "./logic.js";
+import { advance, markDeveloperProgress } from "./logic.js";
 import { frameSize, playerFrameMatches } from "./player-frame.js";
 import { startupSceneError } from "./startup-scene.js";
 import {
@@ -50,11 +38,8 @@ import {
   underProjects,
   unity,
   wakeFor,
+  versionFailure,
 } from "./support.js";
-
-function versionFailure(reason: string | undefined) {
-  return jsonResult({ ok: false, errorCode: "UNITY_VERSION_MISMATCH", reason });
-}
 
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
 
@@ -251,6 +236,13 @@ export function workflowAdvanceTool(
         : undefined;
       if (compileResult && compileResult.code !== 0 && compile) compile.failed = true;
       if (stage === "BUILD_VERIFIED") {
+        if (state.buildPending) {
+          return jsonResult({
+            ok: false,
+            buildId: state.buildId,
+            reason: "Continue the recorded build with unity_build_windows to verify its result.",
+          });
+        }
         const head = await gitHead(projectPath);
         if (
           !head ||
@@ -475,221 +467,6 @@ export function executeScriptTool() {
       return jsonResult({
         ok: result.code === 0,
         output: trim(`${result.stdout}\n${result.stderr}`),
-      });
-    },
-  };
-}
-
-export function buildWindowsTool() {
-  return {
-    name: "unity_build_windows",
-    label: "Build Windows player",
-    description:
-      "Build a StandaloneWindows64 player. Success requires result Succeeded, a non-empty exe, and the matching _Data directory. Compiler errors are returned and the build is not started.",
-    parameters: Type.Object(
-      {
-        projectPath: Type.String(),
-        outputExe: Type.Optional(Type.String()),
-      },
-      { additionalProperties: false },
-    ),
-    execute: async (_id: string, params: Record<string, unknown>) => {
-      const projectPath = path.resolve(stringValue(params.projectPath) ?? "");
-      if (!underProjects(projectPath)) {
-        return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
-      }
-      const state = await loadState(projectPath);
-      const criteria = await readFile(
-        path.join(workflowDir(projectPath), "ACCEPTANCE_CRITERIA.md"),
-        "utf8",
-      ).catch(() => "");
-      Object.assign(state, interactionRequirements(criteria), {
-        visualRequired: hasVisualCriteria(criteria),
-      });
-      const versionProblem = await projectVersionError(projectPath);
-      if (versionProblem) return versionFailure(versionProblem);
-      if (state.visualRequired || state.interactiveRequired) {
-        const settings = await readFile(
-          path.join(projectPath, "ProjectSettings", "ProjectSettings.asset"),
-          "utf8",
-        ).catch(() => "");
-        if (!playerSettingsMatch(settings, targetViewport(criteria))) {
-          return jsonResult({
-            ok: false,
-            code: "PLAYER_SETTINGS_NOT_PREPARED",
-            reason:
-              "Call unity_prepare_build before committing and capturing EDITOR_VERIFIED; do not change settings during the build.",
-          });
-        }
-        const problem = viewportProblem(criteria, state.editorViewport);
-        if (problem)
-          return jsonResult({ ok: false, code: "EDITOR_VIEWPORT_MISMATCH", reason: problem });
-      }
-      const compileStatus = await unity(projectPath, ["script", "recompile_status"], 30_000);
-      const compile = parseCompile(`${compileStatus.stdout}\n${compileStatus.stderr}`);
-      if (compileStatus.code !== 0 || compile.failed) {
-        state.compileVerified = false;
-        state.lastError =
-          compile.errors.join("; ") || `recompile status unavailable (exit ${compileStatus.code})`;
-        await saveState(state);
-        return jsonResult({
-          ok: false,
-          errors: compile.errors.length ? compile.errors : [state.lastError],
-          reason: "Compilation is not clean.",
-        });
-      }
-      Object.assign(state, markDeveloperProgress(clearAfterCompile(state), "compiled"));
-      await saveState(state);
-      const startHead = await gitHead(projectPath);
-      const startDirty = await gitDirty(projectPath);
-      if (!startHead || startDirty) {
-        return jsonResult({
-          ok: false,
-          reason:
-            "Commit intended Assets, Packages and ProjectSettings before building. Then call unity_build_windows again.",
-        });
-      }
-      if (
-        state.editorVerifiedHead &&
-        startHead !== state.editorVerifiedHead &&
-        (await sameUnitySource(projectPath, state.editorVerifiedHead, startHead))
-      ) {
-        state.editorVerifiedHead = startHead;
-      }
-      if (state.visualRequired || state.interactiveRequired) {
-        const problem =
-          !state.editorVerified ||
-          state.editorVerifiedHead !== startHead ||
-          !state.verifiedScenePath
-            ? "Commit source and record EDITOR_VERIFIED: reopen saved startup scene, inspect a fresh Game View, supply scenePath, screenshotPath and visualEvidence. For interactive tasks include input evidence."
-            : await startupSceneError(projectPath, state.verifiedScenePath, false);
-        if (problem) {
-          return jsonResult({ ok: false, reason: problem, recipe: developerRecipes("build") });
-        }
-      }
-      const previousHashes = state.buildSceneHashes;
-      const previousFailed = state.qaFailed;
-      const outputExe = resolveInside(
-        projectPath,
-        stringValue(params.outputExe) ??
-          path.join("Builds", `Windows-${Date.now()}`, `${path.basename(projectPath)}.exe`),
-      );
-      if (!outputExe || !outputExe.toLowerCase().endsWith(".exe"))
-        return jsonResult({
-          ok: false,
-          reason: "outputExe must be inside project and end in .exe",
-        });
-      if ((await fileExists(outputExe)) || (await fileExists(dataDirForExe(outputExe))))
-        return jsonResult({
-          ok: false,
-          reason: "Use a fresh output folder, never overwrite the previous build.",
-        });
-      state.stage = "COMPILED";
-      state.buildVerified = false;
-      state.qaVerified = false;
-      state.buildPath = outputExe;
-      state.buildSourceHead = startHead;
-      state.buildId = undefined;
-      state.exeSha256 = undefined;
-      await saveState(state);
-      await mkdir(path.dirname(outputExe), { recursive: true });
-      const built = await unity(
-        projectPath,
-        [
-          "build",
-          "run",
-          "--target",
-          "StandaloneWindows64",
-          "--output-path",
-          outputExe,
-          "--confirm",
-          "true",
-        ],
-        600_000,
-      );
-      let status = parseBuild((await unity(projectPath, ["build", "status"], 30_000)).stdout);
-      const deadline = Date.now() + 120_000;
-      while (
-        (!status.result || /running|queued|progress/i.test(status.result)) &&
-        Date.now() < deadline
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 15000));
-        status = parseBuild((await unity(projectPath, ["build", "status"], 30_000)).stdout);
-      }
-      const statusText = `${built.stdout}\nresult: ${status.result ?? "missing"} id: ${status.id ?? "none"}`;
-      const exeOk = await fileExists(outputExe);
-      const exeSize = exeOk ? ((await stat(outputExe).catch(() => undefined))?.size ?? 0) : 0;
-      const dataOk = await fileExists(dataDirForExe(outputExe));
-      const playerOk = await fileExists(path.join(path.dirname(outputExe), "UnityPlayer.dll"));
-      state.buildPath = outputExe;
-      state.buildId = status.id;
-      const ok =
-        built.code === 0 &&
-        status.result === "Succeeded" &&
-        exeOk &&
-        exeSize > 0 &&
-        dataOk &&
-        playerOk;
-      const head = await gitHead(projectPath);
-      const exeHash = ok ? await sha256File(outputExe) : undefined;
-      const endDirty = await gitDirty(projectPath);
-      const sameSource = Boolean(
-        head && (head === startHead || (await sameUnitySource(projectPath, startHead, head))),
-      );
-      state.buildVerified = Boolean(
-        ok && status.id && exeHash && head && sameSource && !startDirty && !endDirty,
-      );
-      if (state.buildVerified) {
-        state.stage = "BUILD_VERIFIED";
-        state.qaFailed = false;
-        state.qaInfrastructureFailures = 0;
-        state.qaRejectionCode = undefined;
-        state.qaRejectionCount = 0;
-        state.qaFrame = undefined;
-        state.commitSha = head;
-        state.editorVerifiedHead = head;
-        state.exeSha256 = exeHash;
-        state.recoveryPending = false;
-        state.buildSceneHashes = await sceneHashes(outputExe);
-        state.buildWarning =
-          previousFailed && sameSceneHashes(previousHashes, state.buildSceneHashes)
-            ? "Rendering data unchanged since failed build. Inspect scene/save/build selection before another QA if fixing visuals."
-            : undefined;
-        Object.assign(state, markDeveloperProgress(state, "build"));
-      }
-      await saveState(state);
-      const checkpoint = path.join(workflowDir(projectPath), "BUILD_HISTORY.md");
-      await appendFile(
-        checkpoint,
-        `\n## Build ${new Date().toISOString()}\nProject: ${projectPath}\nHEAD: ${head ?? "unknown"}\nBuild: ${outputExe}\nResult: ${status.result ?? "unknown"}; verified: ${state.buildVerified}\nWarning: ${state.buildWarning ?? "none"}\nNext: ${ok ? "Observe existing build against requested criteria" : "Inspect build log and fix only the cause"}\n`,
-        "utf8",
-      );
-      const handoffWritten = state.buildVerified
-        ? await writeDeveloperHandoff(state).then(
-            () => true,
-            () => false,
-          )
-        : false;
-      return jsonResult({
-        ok: state.buildVerified,
-        result: status.result ?? "missing",
-        buildId: status.id,
-        outputExe,
-        dataDir: dataDirForExe(outputExe),
-        output: trim(statusText),
-        warning: state.buildWarning,
-        handoff: developerBuildReceipt(state),
-        handoffWritten,
-        sourceHeadAtStart: startHead,
-        sourceHeadAtEnd: head,
-        sourceDirtyAtEnd: endDirty,
-        reason: state.buildVerified
-          ? "BUILD_VERIFIED recorded. Finish your run NOW with the returned buildId, outputExe, sourceHeadAtEnd and editor evidence. Do not re-register BUILD_VERIFIED, generate another report, inspect again or rebuild. Manager will assign QA; keep Editor open."
-          : !ok
-            ? "Build did not produce a complete player with UnityPlayer.dll."
-            : !status.id || !exeHash
-              ? "Build identity is incomplete (buildId or EXE hash missing). Inspect the recorded output."
-              : "Build succeeded but source changed during build. Inspect git status --short -- Assets Packages ProjectSettings. Commit only intended source changes (including Unity-generated render/settings assets), reopen the saved scene, capture a fresh Game View on that HEAD, record EDITOR_VERIFIED, then rebuild once. Do not commit IDE files or evidence.",
       });
     },
   };

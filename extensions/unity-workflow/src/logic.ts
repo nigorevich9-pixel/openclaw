@@ -33,6 +33,7 @@ export type WorkflowState = {
   blockedReason?: string;
   commitSha?: string;
   buildId?: string;
+  buildPending?: boolean;
   buildSourceHead?: string;
   buildPath?: string;
   exeSha256?: string;
@@ -118,7 +119,11 @@ export function canManagerRecover(state: WorkflowState): boolean {
 
 export function workflowNextInstruction(state: WorkflowState): string {
   const inspect = `dispatch_action ${JSON.stringify({ id: "workflow_inspect", args: { projectPath: state.projectPath } })}`;
-  const developer = `dispatch_action ${JSON.stringify({ id: "sessions_spawn", args: { agentId: "developer", mode: "run", task: `Inspect existing work in ${state.projectPath}; initialize this exact root only if absent. Complete missing acceptance criteria, verify the actual saved scene and register the verified build; never recreate existing work.` } })}`;
+  const task =
+    state.buildPending && state.buildId
+      ? `Continue the existing Unity build by calling unity_build_windows with ${JSON.stringify({ projectPath: state.projectPath, buildId: state.buildId })}.`
+      : `Inspect existing work in ${state.projectPath}; initialize this exact root only if absent. Complete missing acceptance criteria, verify the actual saved scene and register the verified build; never recreate existing work.`;
+  const developer = `dispatch_action ${JSON.stringify({ id: "sessions_spawn", args: { agentId: "developer", mode: "run", task } })}`;
   switch (workflowNextAction(state)) {
     case "WAIT_FOR_CHILD":
       return "A child is active. Use sessions_yield or the child completion event; never busy-poll.";

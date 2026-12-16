@@ -3,6 +3,7 @@ import path from "node:path";
 import { registerGameWindowSubjectResolver } from "openclaw/plugin-sdk/computer-use";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { prepareBuildTool } from "./src/build-preflight.js";
+import { buildWindowsTool } from "./src/build-windows.js";
 import { prepareDesktopExec } from "./src/desktop-win.js";
 import { isUnityReadinessProbe, nodeShellProblem, unityWaitExhaustedNote } from "./src/desktop.js";
 import {
@@ -67,12 +68,7 @@ import {
   textOf,
   wake,
 } from "./src/support.js";
-import {
-  workflowAdvanceTool,
-  createProjectTool,
-  executeScriptTool,
-  buildWindowsTool,
-} from "./src/tools.js";
+import { workflowAdvanceTool, createProjectTool, executeScriptTool } from "./src/tools.js";
 import { managerWaitNudge, registerWatchdog } from "./src/watchdog.js";
 
 export default definePluginEntry({

@@ -6,6 +6,7 @@ import {
   wake,
   isDeferredToolResult,
   jsonResult,
+  parseBuild,
   parseCompile,
   prepareSpawnTask,
   requestedUnityRoot,
@@ -48,6 +49,19 @@ test("compiler diagnostics from stderr prevent successful compile verification",
   assert.equal(parseCompile("compilationFailed: false\nerror CS1503: wrong argument").failed, true);
   assert.equal(parseCompile("compilationFailed: false").failed, false);
   assert.equal(parseCompile("").failed, true);
+});
+
+void test("build status is available while Unity has no terminal result", () => {
+  assert.deepEqual(parseBuild("status: building\r\nbuildId: build_23a046a76702\r\n"), {
+    status: "building",
+    result: undefined,
+    id: "build_23a046a76702",
+  });
+  assert.deepEqual(parseBuild('{"status":"completed","result":"Success","buildId":"build_123"}'), {
+    status: "completed",
+    result: "Succeeded",
+    id: "build_123",
+  });
 });
 
 test("only an actual deferred tool response is a duplicate, not a dispatch schema error", () => {

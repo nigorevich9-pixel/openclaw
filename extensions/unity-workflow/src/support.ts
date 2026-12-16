@@ -322,10 +322,17 @@ export function parseTests(text: string): { passed: number; failed: number } {
   return { passed, failed };
 }
 
-export function parseBuild(text: string): { result?: string; id?: string } {
+export function parseBuild(text: string): { status?: string; result?: string; id?: string } {
+  const status = (
+    text.match(/^[ \t]*status:[ \t]*([A-Za-z]+)/m)?.[1] ??
+    text.match(/"status"\s*:\s*"([A-Za-z]+)"/)?.[1]
+  )?.toLowerCase();
   const raw =
-    text.match(/\bresult:\s*([A-Za-z]+)/)?.[1] ?? text.match(/"result"\s*:\s*"([A-Za-z]+)"/)?.[1];
+    text.match(/\bresult:[ \t]*([A-Za-z]+)/)?.[1] ??
+    text.match(/"result"\s*:\s*"([A-Za-z]+)"/)?.[1] ??
+    (status === "failed" ? "Failed" : undefined);
   return {
+    status,
     result: raw === "Success" ? "Succeeded" : raw,
     id: text.match(/\bbuildId:\s*(\S+)/)?.[1] ?? text.match(/"buildId"\s*:\s*"([^"]+)"/)?.[1],
   };
@@ -370,6 +377,7 @@ export function publicState(state: WorkflowState) {
     nextAction: workflowNextAction(state),
     blockedReason: state.blockedReason ?? null,
     compileVerified: state.compileVerified,
+    buildPending: state.buildPending ?? false,
     buildVerified: state.buildVerified,
     qaVerified: state.qaVerified,
     buildId: state.buildId ?? null,
@@ -465,6 +473,10 @@ export async function canPersist(projectPath: string): Promise<boolean> {
     (await fileExists(path.join(projectPath, "ProjectSettings", "ProjectVersion.txt"))) &&
     (await fileExists(path.join(projectPath, "Packages", "manifest.json")))
   );
+}
+
+export function versionFailure(reason: string | undefined) {
+  return jsonResult({ ok: false, errorCode: "UNITY_VERSION_MISMATCH", reason });
 }
 
 export function jsonResult(payload: unknown) {

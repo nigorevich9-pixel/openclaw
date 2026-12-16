@@ -5,7 +5,16 @@ import {
   registerGameWindowSubjectResolver,
   resetGameWindowSubjectResolverForTests,
 } from "../../plugins/game-window-computer-grant.js";
-import { createComputerTool } from "./computer-tool.js";
+import {
+  callGatewayToolMock,
+  createComputerTool,
+  listNodesMock,
+  macComputerNode,
+  readActionEnum,
+  readLastComputerActParams,
+  resetComputerToolMocks,
+  v2Descriptor,
+} from "./computer-tool.test-helpers.js";
 
 const grant = {
   node: "Local-Unity-QA-User",
@@ -31,6 +40,49 @@ afterEach(() => {
 });
 
 describe("scoped game window computer tool", () => {
+  it("offers focus only for the current player and forwards its exact window reference", async () => {
+    resetComputerToolMocks();
+    let player = subject;
+    registerGameWindowSubjectResolver(async () => player);
+    const tool = createComputerTool({ gameWindow: grant });
+    expect(readActionEnum(tool)).toContain("bring_to_front");
+    const windowRef = "cua:v2:window:player";
+    const focus = { action: "bring_to_front", windowRef };
+    expect(code(await tool.execute("early", { ...focus }))).toBe("QA_GAME_WINDOW_MISMATCH");
+    listNodesMock.mockResolvedValue([
+      macComputerNode({
+        platform: "windows",
+        displayName: grant.node,
+        computerUse: v2Descriptor(["list_windows", "bring_to_front", "kill_app"]),
+      }),
+    ]);
+    const windows = [{ windowRef, pid: subject.pid, windowId: subject.windowId, minimized: true }];
+    callGatewayToolMock.mockResolvedValueOnce({ payload: { ok: true, details: { windows } } });
+    const listed = await tool.execute("list", { action: "list_windows" });
+    expect(listed.details).toMatchObject({ windows });
+    expect(JSON.stringify(listed.content)).not.toContain("kill_app");
+    expect(code(await tool.execute("other", { ...focus, windowRef: "cua:v2:window:other" }))).toBe(
+      "QA_GAME_WINDOW_MISMATCH",
+    );
+    expect(code(await tool.execute("node", { ...focus, node: "another" }))).toBe(
+      "QA_GAME_WINDOW_NODE",
+    );
+    expect(code(await tool.execute("close", { action: "kill_app", windowRef }))).toBe(
+      "QA_GAME_WINDOW_ACTION",
+    );
+    await tool.execute("focus", { ...focus });
+    expect(readLastComputerActParams("bring_to_front")).toEqual(focus);
+    // No window observation capability: do not fall back to a desktop capture.
+    expect(callGatewayToolMock).toHaveBeenCalledTimes(2);
+    const unavailable = await tool.execute("observe", { action: "get_window_state", windowRef });
+    expect(unavailable.details).toMatchObject({
+      reason: "action_unavailable",
+      availableActions: ["list_windows", "bring_to_front"],
+    });
+    player = { ...subject, windowId: 99 };
+    expect(code(await tool.execute("stale", focus))).toBe("QA_GAME_WINDOW_MISMATCH");
+  });
+
   it("refuses desktop actions, other nodes, and an unbound build", async () => {
     const tool = createComputerTool({ gameWindow: grant });
     expect(code(await tool.execute("shot", { action: "screenshot" }))).toBe(

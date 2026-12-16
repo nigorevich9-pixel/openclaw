@@ -14,7 +14,7 @@ export type Stage = (typeof STAGES)[number];
 
 export const LOOP_LIMIT = 5;
 export const DEVELOPER_NO_PROGRESS_LIMIT = 3;
-export const MANAGER_UNBLOCK_LIMIT = 3;
+export const MANAGER_UNBLOCK_LIMIT = 1;
 
 export type FailureRecord = {
   fingerprint: string;
@@ -382,6 +382,35 @@ export function spawnBlockReason(
   return null;
 }
 
+export function qaBuildProblem(state: WorkflowState, facts: AdvanceFacts) {
+  if (!state.buildVerified || !facts.exeSha256 || facts.exeSha256 !== state.exeSha256) {
+    return {
+      code: "EXE_HASH_MISMATCH",
+      message: "The exe hash does not match the verified build.",
+    };
+  }
+  // A later commit that does not change Assets, Packages, or ProjectSettings still matches the built player.
+  if (facts.worktreeDirty && !(facts.editorCleanupOnly && facts.headSha === state.commitSha)) {
+    return {
+      code: "UNITY_SOURCE_DIRTY",
+      message:
+        "Uncommitted Unity source changes. Manager/Developer must inspect git status --short -- Assets Packages ProjectSettings and rebuild if source changed. QA must not modify Git.",
+    };
+  }
+  if (
+    !facts.headSha ||
+    !state.commitSha ||
+    (facts.headSha !== state.commitSha && facts.sourceMatchesBuildCommit !== true)
+  ) {
+    return {
+      code: "UNITY_SOURCE_CHANGED",
+      message:
+        "Unity source at HEAD does not match the verified build. Do not checkout or reset the repository to the build commit. Rebuild from the current Assets, Packages and ProjectSettings.",
+    };
+  }
+  return null;
+}
+
 export function advance(
   state: WorkflowState,
   request: AdvanceRequest,
@@ -552,24 +581,12 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
       if (!facts.headSha || facts.worktreeDirty)
         return "Commit source changes before verifying the build.";
       return null;
-    case "QA_PASSED":
+    case "QA_PASSED": {
       if (request.passed !== true) {
         return "QA_PASSED requires passed=true, or passed=false with a defect.";
       }
-      if (!state.buildVerified || !facts.exeSha256 || facts.exeSha256 !== state.exeSha256) {
-        return "The exe hash does not match the verified build.";
-      }
-      // A later commit that does not change Assets, Packages, or ProjectSettings still matches the built player.
-      if (facts.worktreeDirty && !(facts.editorCleanupOnly && facts.headSha === state.commitSha)) {
-        return "Uncommitted Unity source changes. Manager/Developer must inspect git status --short -- Assets Packages ProjectSettings and rebuild if source changed. QA must not modify Git.";
-      }
-      if (
-        !facts.headSha ||
-        !state.commitSha ||
-        (facts.headSha !== state.commitSha && facts.sourceMatchesBuildCommit !== true)
-      ) {
-        return "Unity source at HEAD does not match the verified build. Do not checkout or reset the repository to the build commit. Rebuild from the current Assets, Packages and ProjectSettings.";
-      }
+      const problem = qaBuildProblem(state, facts);
+      if (problem) return problem.message;
       if (request.buildId && request.buildId !== state.buildId) return "QA buildId mismatch.";
       if (
         state.interactiveRequired &&
@@ -602,6 +619,7 @@ function reject(request: AdvanceRequest, facts: AdvanceFacts, state: WorkflowSta
         return "QA requires a fresh screenshot of the running build (beforeScreenshot).";
       }
       return null;
+    }
     default:
       return `Unknown stage ${request.stage}.`;
   }

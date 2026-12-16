@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
-test("the assigned manager can recover an absent product, with bounded distinct plans and no fabricated evidence", async (t) => {
+test("the assigned manager can recover an absent product, with one plan per checkpoint and no fabricated evidence", async (t) => {
   const root = await mkdtemp(path.resolve("D:/Projects", ".unity-recovery-test-"));
   const previousProfile = process.env.USERPROFILE;
   process.env.USERPROFILE = root;
@@ -66,7 +66,7 @@ test("the assigned manager can recover an absent product, with bounded distinct 
   assert.match(JSON.stringify(await manager.execute("active", params)), /no active child/);
   await saveState(blocked);
   assert.match(JSON.stringify(await manager.execute("recover", params)), /"ok":true/);
-  let recovered = await loadState(projectPath);
+  const recovered = await loadState(projectPath);
   assert.equal(recovered.stage, "NEW");
   assert.equal(recovered.developerIncompleteRuns, 0);
   assert.equal(recovered.buildVerified, false);
@@ -77,21 +77,7 @@ test("the assigned manager can recover an absent product, with bounded distinct 
     await readFile(path.join(workflowDir(projectPath), "RECOVERY_HISTORY.md"), "utf8"),
     /Tool-call XML parsing error/,
   );
-  for (let i = 1; i < MANAGER_UNBLOCK_LIMIT; i++) {
-    await saveState({ ...recovered, ...blocked, managerRecovery: recovered.managerRecovery });
-    assert.match(
-      JSON.stringify(
-        await manager.execute("same", {
-          ...params,
-          strategy: "  SHORT TASK  with direct tool calls ",
-        }),
-      ),
-      /already been tried/,
-    );
-    await manager.execute("different", { ...params, strategy: `Different plan ${i}` });
-    recovered = await loadState(projectPath);
-    assert.equal(recovered.stage, "NEW");
-  }
+  assert.equal(MANAGER_UNBLOCK_LIMIT, 1);
   await saveState({ ...recovered, ...blocked, managerRecovery: recovered.managerRecovery });
   assert.match(
     JSON.stringify(await manager.execute("exhausted", { ...params, strategy: "yet another plan" })),
@@ -101,6 +87,7 @@ test("the assigned manager can recover an absent product, with bounded distinct 
   await saveState({
     ...blocked,
     previousStage: "BUILD_VERIFIED",
+    managerRecovery: recovered.managerRecovery,
     compileVerified: true,
     buildVerified: true,
     buildId: "build-17",

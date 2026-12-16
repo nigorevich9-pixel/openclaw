@@ -6,6 +6,8 @@ import { failureHint, normalizeAssetPath, observeFailure } from "./failure-polic
 import { fileExists, fileMtime, projectForSession, runCommand } from "./io.js";
 import {
   LOOP_LIMIT,
+  MANAGER_UNBLOCK_LIMIT,
+  canManagerRecover,
   workflowNextAction,
   workflowNextInstruction,
   type WorkflowState,
@@ -352,6 +354,8 @@ export function publicState(state: WorkflowState) {
     qaInfrastructureFailures: state.qaInfrastructureFailures ?? 0,
     developerIncompleteRuns: state.developerIncompleteRuns ?? 0,
     managerRecovery: state.managerRecovery ?? null,
+    managerRecoveryLimit: MANAGER_UNBLOCK_LIMIT,
+    canManagerRecover: canManagerRecover(state),
     failedBuild: state.failedBuild ?? null,
     buildWarning: state.buildWarning ?? null,
     developerLastProgress: state.developerLastProgress ?? null,
@@ -513,7 +517,7 @@ export function stateSummary(state: WorkflowState | undefined, manager: boolean)
     `QA infrastructure runs without verdict: ${state.qaInfrastructureFailures ?? 0}/5`,
     `Developer incomplete runs: ${state.developerIncompleteRuns ?? 0}/3`,
     manager && state.managerRecovery
-      ? `Manager recovery plans at ${state.managerRecovery.checkpoint}: ${state.managerRecovery.attempts.length}; see RECOVERY_HISTORY.md for diagnosis and tried strategies.`
+      ? `Manager recovery at ${state.managerRecovery.checkpoint}: ${state.managerRecovery.attempts.length} recorded, current limit ${MANAGER_UNBLOCK_LIMIT}; see RECOVERY_HISTORY.md for diagnosis and tried strategies.`
       : "",
     state.blockedReason ? `blocked: ${state.blockedReason}` : "blocked: no",
     `developer: ${state.developerSessionKey ?? "none"}; last activity: ${state.developerLastActivity ?? "unknown"}`,

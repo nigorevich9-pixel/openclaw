@@ -7,6 +7,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
  */
 export const GAME_WINDOW_COMPUTER_ACTIONS = [
   "list_windows",
+  "bring_to_front",
   "get_window_state",
   "left_click",
   "type",

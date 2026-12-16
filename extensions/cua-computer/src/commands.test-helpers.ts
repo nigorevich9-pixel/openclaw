@@ -91,7 +91,12 @@ export function createTestProvider(
   createDriver.mockReturnValueOnce(session);
   onTestFinished(() => createDriver.mockRestore());
   const endpoint = process.env[CUA_DRIVER_ENDPOINT_ENV];
-  const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValueOnce(platform);
+  // Only provider selection is simulated. Temp-directory checks need the real host OS.
+  const hostPlatform = process.platform;
+  const platformSpy = vi
+    .spyOn(process, "platform", "get")
+    .mockReturnValue(hostPlatform)
+    .mockReturnValueOnce(platform);
   vi.stubEnv(CUA_DRIVER_ENDPOINT_ENV, env[CUA_DRIVER_ENDPOINT_ENV]);
   try {
     return createCuaComputerProvider();

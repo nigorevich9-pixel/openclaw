@@ -2,25 +2,62 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { reviewDeveloperRecovery } from "./developer-recovery.js";
+import { PINNED_EDITOR } from "./editor-version.js";
 import { approvedBuildReceipt } from "./finalization.js";
+import { collectFacts, loadState, runCommand, saveState, workflowDir } from "./io.js";
 import {
-  dataDirForExe,
-  fileExists,
-  gitHead,
-  loadState,
-  runCommand,
-  saveState,
-  workflowDir,
-} from "./io.js";
-import { workflowNextInstruction } from "./logic.js";
+  qaBuildProblem,
+  workflowNextAction,
+  workflowNextInstruction,
+  type AdvanceFacts,
+  type WorkflowState,
+} from "./logic.js";
 import { canPersist, jsonResult, publicState, stringValue, underProjects } from "./support.js";
+
+function inspectCompatibility(state: WorkflowState, facts: AdvanceFacts, gitRead: boolean) {
+  const identity = qaBuildProblem(state, facts);
+  let reason: string | null = null;
+  if (!state.buildVerified || !state.buildId || !state.exeSha256 || !state.commitSha) {
+    reason = "BUILD_NOT_VERIFIED";
+  } else if (!facts.exeExists || !facts.dataExists) {
+    reason = "BUILD_FILES_MISSING";
+  } else if (!gitRead || !facts.gitOk || !facts.headSha || !facts.exeSha256) {
+    reason = "VERIFICATION_UNAVAILABLE";
+  } else if (identity) {
+    reason = identity.code;
+  } else if (facts.editorVersion !== facts.expectedEditorVersion) {
+    reason = "UNITY_VERSION_MISMATCH";
+  } else if (
+    state.interactiveRequired &&
+    (!state.editorVerified || state.editorVerifiedHead !== state.commitSha)
+  ) {
+    reason = "EDITOR_SELF_TEST_MISSING";
+  }
+  return {
+    headMatchesBuild: Boolean(facts.headSha && facts.headSha === state.commitSha),
+    sourceMatchesBuildCommit: facts.sourceMatchesBuildCommit ?? null,
+    worktreeDirty: facts.worktreeDirty,
+    editorCleanupOnly: facts.editorCleanupOnly ?? false,
+    exeHashMatches: Boolean(facts.exeSha256 && facts.exeSha256 === state.exeSha256),
+    compatible: reason === null,
+    eligibleForQA: reason === null && workflowNextAction(state) === "SPAWN_QA",
+    // A dirty tree or failed read warrants inspection, not an automatic rebuild.
+    rebuildRequired:
+      reason === null
+        ? false
+        : ["UNITY_SOURCE_CHANGED", "BUILD_FILES_MISSING", "EXE_HASH_MISMATCH"].includes(reason)
+          ? true
+          : null,
+    reason,
+  };
+}
 
 export function inspectTool() {
   return {
     name: "workflow_inspect",
     label: "Inspect existing Unity work",
     description:
-      "Read actual Git status and build evidence. If a terminal Developer left no recorded executable, recovery is recorded automatically. If the workflow is BLOCKED, the assigned Manager must use workflow_recover with a factual diagnosis and changed strategy.",
+      "Read live buildCompatibility before deciding whether Git or the EXE requires attention. Compatible files do not unblock a blocked workflow. If a terminal Developer left no recorded executable, recovery is recorded automatically. When BLOCKED, use workflow_recover only if canManagerRecover is true. Otherwise report the blocker.",
     parameters: Type.Object({
       projectPath: Type.String(),
       recoveryNote: Type.Optional(Type.String()),
@@ -40,6 +77,12 @@ export function inspectTool() {
           ok: true,
           projectPath,
           state: publicState(pending),
+          buildCompatibility: {
+            compatible: false,
+            eligibleForQA: false,
+            rebuildRequired: null,
+            reason: "PROJECT_NOT_READY",
+          },
           next: workflowNextInstruction(pending),
         });
       }
@@ -48,9 +91,17 @@ export function inspectTool() {
       const diff = await runCommand("git", ["-C", projectPath, "diff", "--stat"], 15000);
       const progressPath = path.join(workflowDir(projectPath), "TASK_PROGRESS.md");
       const progress = await readFile(progressPath, "utf8").catch(() => "");
-      const buildExists = Boolean(state.buildPath && (await fileExists(state.buildPath)));
-      const dataExists = Boolean(
-        state.buildPath && (await fileExists(dataDirForExe(state.buildPath))),
+      const facts = await collectFacts({
+        projectPath,
+        expectedEditorVersion: PINNED_EDITOR,
+        exePath: state.buildPath,
+        buildCommit: state.commitSha,
+      });
+      const { exeExists: buildExists, dataExists } = facts;
+      const buildCompatibility = inspectCompatibility(
+        state,
+        facts,
+        status.code === 0 && diff.code === 0,
       );
       // A previously registered build is not available for QA if its artifacts are gone.
       if (state.buildVerified && (!buildExists || !dataExists)) {
@@ -88,7 +139,8 @@ export function inspectTool() {
         ok: status.code === 0 && diff.code === 0,
         recoveryRecorded: Boolean(note && !status.code && !diff.code && state.stage !== "BLOCKED"),
         projectPath,
-        head: await gitHead(projectPath),
+        head: facts.headSha,
+        buildCompatibility,
         gitStatus: status.stdout || status.stderr,
         diff: diff.stdout,
         state: publicState(state),
@@ -96,7 +148,10 @@ export function inspectTool() {
         buildExists,
         dataExists,
         progress: progress.slice(-5000),
-        next: workflowNextInstruction(state),
+        next:
+          workflowNextAction(state) === "SPAWN_QA" && !buildCompatibility.eligibleForQA
+            ? `Do not start QA. Inspect buildCompatibility (${buildCompatibility.reason}) and report the blocker if unresolved.`
+            : workflowNextInstruction(state),
       });
     },
   };

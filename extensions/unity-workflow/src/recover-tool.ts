@@ -11,7 +11,7 @@ export function recoverTool(ctx: { agentId?: string; sessionKey?: string }) {
     name: "workflow_recover",
     label: "Recover blocked Unity workflow",
     description:
-      "Assigned Manager only. Review failed runs and change the recovery strategy, then unblock without advancing or verifying any stage. Also works before the product folder exists. Limited to three distinct recovery plans per checkpoint.",
+      "Assigned Manager only. Review failed runs and change the recovery strategy, then unblock without advancing or verifying any stage. Also works before the product folder exists. One recovery plan per checkpoint. If blocked again there, report the blocker.",
     parameters: Type.Object(
       {
         projectPath: Type.String(),
@@ -83,15 +83,6 @@ export function recoverTool(ctx: { agentId?: string; sessionKey?: string }) {
       const checkpoint = state.previousStage ?? "NEW";
       const attempts =
         state.managerRecovery?.checkpoint === checkpoint ? state.managerRecovery.attempts : [];
-      const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
-      if (attempts.some((attempt) => normalize(attempt.strategy) === normalize(strategy))) {
-        return jsonResult({
-          ok: false,
-          reason:
-            "This recovery strategy has already been tried at this checkpoint. Diagnose the failure and change the actual approach.",
-          state: publicState(state),
-        });
-      }
       const next = {
         ...state,
         stage: checkpoint,

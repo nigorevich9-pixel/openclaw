@@ -142,6 +142,7 @@ describe("cua-computer provider", () => {
         expect.arrayContaining([
           "screenshot",
           "get_window_state",
+          "bring_to_front",
           "browser_download",
           "replay_trajectory",
           "invoke_menu",

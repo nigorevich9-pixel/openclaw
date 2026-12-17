@@ -96,6 +96,17 @@ describe("scoped game window computer tool", () => {
     );
   });
 
+  it("names a sustained hold as unsupported and offers the taps the driver already has", async () => {
+    const tool = createComputerTool({ gameWindow: grant });
+    const actions = readActionEnum(tool);
+    expect(actions).toContain("right_click");
+    expect(actions).toContain("left_click_drag");
+    expect(actions).not.toContain("hold_key");
+    expect(code(await tool.execute("hold", { action: "hold_key", text: "w", duration: 0.2 }))).toBe(
+      "COMPUTER_UNSUPPORTED_ACTION",
+    );
+  });
+
   it("refuses a click until list_windows returns the registered window", async () => {
     registerGameWindowSubjectResolver(async () => subject);
     const tool = createComputerTool({ gameWindow: grant });

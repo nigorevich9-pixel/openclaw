@@ -10,9 +10,15 @@ export const GAME_WINDOW_COMPUTER_ACTIONS = [
   "bring_to_front",
   "get_window_state",
   "left_click",
+  "right_click",
+  "left_click_drag",
   "type",
   "key",
 ] as const;
+
+export function gameWindowGrantActions(): string {
+  return GAME_WINDOW_COMPUTER_ACTIONS.join(", ");
+}
 
 export type GameWindowComputerAction = (typeof GAME_WINDOW_COMPUTER_ACTIONS)[number];
 

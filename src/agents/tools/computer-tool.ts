@@ -13,6 +13,7 @@ import type {
 import { COMPUTER_USE_V2_ACTION_NAMES } from "../../plugins/computer-use-contract.js";
 import {
   GAME_WINDOW_COMPUTER_ACTIONS,
+  gameWindowGrantActions,
   gameWindowSubjectKey,
   isGameWindowComputerAction,
   matchingGameWindow,
@@ -217,10 +218,16 @@ export function createComputerTool(options?: {
     if (!gameWindow) {
       return undefined;
     }
+    if (action === "hold_key" || action === "left_mouse_down" || action === "left_mouse_up") {
+      return refuseGameWindow(
+        "COMPUTER_UNSUPPORTED_ACTION",
+        `${action} is not available on the Windows game-window grant. right_click and left_click_drag do not hold a button or read mouse delta while a button stays down.`,
+      );
+    }
     if (!isGameWindowComputerAction(action)) {
       return refuseGameWindow(
         "QA_GAME_WINDOW_ACTION",
-        "This grant allows list_windows, bring_to_front, get_window_state, left_click, type, and key on the registered game window only.",
+        `This grant allows ${gameWindowGrantActions()} on the registered game window only.`,
       );
     }
     const requestedNode = readToolStringParam(params, "node");
@@ -396,7 +403,7 @@ export function createComputerTool(options?: {
     // Observing a desktop repeats by design; input actions still count.
     repeatable: { actions: ["screenshot", "wait"] },
     description: gameWindow
-      ? `Control only the registered game window on node ${JSON.stringify(gameWindow.node)}. Call list_windows. For interactive checks use bring_to_front with the returned windowRef to focus the player, then get_window_state for its image and observationId. left_click, type, and key use that windowRef and observationId and return a fresh image. Coordinates are pixels of the latest window image. Other windows, the desktop, and other nodes are outside this grant.`
+      ? `Control only the registered game window on node ${JSON.stringify(gameWindow.node)}. Call list_windows. For interactive checks use bring_to_front with the returned windowRef to focus the player, then get_window_state for its image and observationId. ${gameWindowGrantActions()} use that windowRef and observationId and return a fresh image. right_click and left_click_drag do not hold a button. Coordinates are pixels of the latest window image. Other windows, the desktop, and other nodes are outside this grant.`
       : buildComputerToolDescription(initialCapabilities, targetScope),
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,

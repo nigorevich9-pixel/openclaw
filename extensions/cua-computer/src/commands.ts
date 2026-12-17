@@ -241,7 +241,10 @@ async function handleDesktopAct(
   const desktopParams = params as CuaComputerActParams;
   assertPrimaryDisplay(desktopParams.screenIndex);
   if (desktopParams.action === "hold_key") {
-    throw new Error("COMPUTER_UNSUPPORTED_ACTION: hold_key; this driver supports key taps only");
+    throw new Error(
+      "COMPUTER_UNSUPPORTED_ACTION: hold_key; this driver supports key taps only. " +
+        "Use left_click_drag with button/modifiers and durationMs for a bounded pointer hold that always releases.",
+    );
   }
   if (desktopParams.action === "left_mouse_down" || desktopParams.action === "left_mouse_up") {
     throw new Error(
@@ -331,6 +334,18 @@ async function handleDesktopAct(
         case "left_click_drag": {
           const from = scalePoint(frame, desktopParams.fromX, desktopParams.fromY, "drag start");
           const to = scalePoint(frame, desktopParams.x, desktopParams.y, "drag end");
+          const modifiers = normalizeModifiers(desktopParams.modifiers, platform);
+          const button = desktopParams.button;
+          if (
+            button !== undefined &&
+            button !== "left" &&
+            button !== "right" &&
+            button !== "middle"
+          ) {
+            throw new Error(
+              "COMPUTER_INVALID_REQUEST: button must be left, right, or middle for left_click_drag",
+            );
+          }
           result = assertToolSuccess(
             await driver.drag(
               {
@@ -338,6 +353,19 @@ async function handleDesktopAct(
                 fromY: from.y,
                 toX: to.x,
                 toY: to.y,
+                // The SDK drag wire carries the held button and modifier keys;
+                // Windows delivers them through SendInput so the target observes
+                // live button/modifier state for the bounded gesture.
+                ...(button
+                  ? {
+                      button: {
+                        left: ClickButton.Left,
+                        right: ClickButton.Right,
+                        middle: ClickButton.Middle,
+                      }[button],
+                    }
+                  : {}),
+                ...(modifiers.length ? { modifier: modifiers } : {}),
                 // CUA caps desktop drag duration at 10 seconds; clamp rather than
                 // rejecting a valid computer.act request at the SDK boundary.
                 ...(desktopParams.durationMs === undefined

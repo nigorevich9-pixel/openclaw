@@ -557,7 +557,7 @@ var validateComputerActParams = (() => {
     let External = [
         /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^modifiers$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
-        /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^fromX$|^fromY$|^durationMs$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
+        /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^fromX$|^fromY$|^durationMs$|^button$|^modifiers$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
         /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^modifiers$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
@@ -704,6 +704,15 @@ var validateComputerActParams = (() => {
             (Number.isInteger(value.durationMs) &&
               (!(Number.isFinite(value.durationMs) || typeof value.durationMs == "bigint") ||
                 value.durationMs >= 0))) &&
+          (value.button === void 0 ||
+            !("button" in value) ||
+            (typeof value.button == "string" &&
+              (value.button === "left" ||
+                value.button === "right" ||
+                value.button === "middle"))) &&
+          (value.modifiers === void 0 ||
+            !("modifiers" in value) ||
+            typeof value.modifiers == "string") &&
           (value.screenIndex === void 0 ||
             !("screenIndex" in value) ||
             (Number.isInteger(value.screenIndex) &&

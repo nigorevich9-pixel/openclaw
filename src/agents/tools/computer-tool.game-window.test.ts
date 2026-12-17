@@ -96,15 +96,65 @@ describe("scoped game window computer tool", () => {
     );
   });
 
-  it("names a sustained hold as unsupported and offers the taps the driver already has", async () => {
+  it("names a sustained hold as unsupported and offers the bounded drag the driver already has", async () => {
     const tool = createComputerTool({ gameWindow: grant });
     const actions = readActionEnum(tool);
     expect(actions).toContain("right_click");
     expect(actions).toContain("left_click_drag");
     expect(actions).not.toContain("hold_key");
-    expect(code(await tool.execute("hold", { action: "hold_key", text: "w", duration: 0.2 }))).toBe(
-      "COMPUTER_UNSUPPORTED_ACTION",
-    );
+    const refusal = await tool.execute("hold", { action: "hold_key", text: "w", duration: 0.2 });
+    expect(code(refusal)).toBe("COMPUTER_UNSUPPORTED_ACTION");
+    // The refusal must name the bounded pointer route instead of pretending a
+    // key hold exists: right-button drag or Alt+left drag with a duration.
+    expect(JSON.stringify(refusal)).toContain("left_click_drag");
+    expect(JSON.stringify(refusal)).toContain("always releases");
+    expect(tool.description).toContain("always release");
+  });
+
+  it("lands a bounded right-button drag with duration on the registered window wire", async () => {
+    resetComputerToolMocks();
+    registerGameWindowSubjectResolver(async () => subject);
+    const tool = createComputerTool({ gameWindow: grant });
+    const windowRef = "cua:v2:window:player";
+    listNodesMock.mockResolvedValue([
+      macComputerNode({
+        platform: "windows",
+        displayName: grant.node,
+        computerUse: v2Descriptor([
+          "list_windows",
+          "bring_to_front",
+          "get_window_state",
+          "left_click_drag",
+        ]),
+      }),
+    ]);
+    callGatewayToolMock.mockResolvedValueOnce({
+      payload: {
+        ok: true,
+        details: {
+          windows: [{ windowRef, pid: subject.pid, windowId: subject.windowId }],
+        },
+      },
+    });
+    await tool.execute("list", { action: "list_windows" });
+    await tool.execute("orbit", {
+      action: "left_click_drag",
+      windowRef,
+      startCoordinate: [100, 100],
+      coordinate: [140, 120],
+      button: "right",
+      duration: 1.5,
+    });
+    expect(readLastComputerActParams("left_click_drag")).toMatchObject({
+      action: "left_click_drag",
+      windowRef,
+      fromX: 100,
+      fromY: 100,
+      x: 140,
+      y: 120,
+      button: "right",
+      durationMs: 1500,
+    });
   });
 
   it("refuses a click until list_windows returns the registered window", async () => {

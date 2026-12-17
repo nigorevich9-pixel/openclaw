@@ -207,8 +207,40 @@ describe("createComputerTool v1 execution", () => {
       { action: "hold_key", text: "space", duration: 10 },
       expectedAct("hold_key", { keys: "space", durationMs: 10_000 }),
     ],
+    [
+      "maps a bounded right drag with modifiers and duration",
+      {
+        action: "left_click_drag",
+        startCoordinate: [1, 2],
+        coordinate: [3, 4],
+        button: "right",
+        text: "alt",
+        duration: 2,
+      },
+      expectedAct("left_click_drag", {
+        displayFrameId: "display-0-frame",
+        fromX: 1,
+        fromY: 2,
+        x: 3,
+        y: 4,
+        button: "right",
+        modifiers: "alt",
+        durationMs: 2000,
+      }),
+    ],
   ])("%s", async (_name, params, expected) => {
     await expect(executeComputerAction(params)).resolves.toEqual(expected);
+  });
+
+  it("rejects an oversized drag duration beyond the native wire cap", async () => {
+    await expect(
+      executeComputerAction({
+        action: "left_click_drag",
+        startCoordinate: [0, 0],
+        coordinate: [1, 1],
+        duration: 11,
+      }),
+    ).rejects.toThrow(/duration must be >0 and <=10 seconds for left_click_drag/);
   });
 
   it("requires coordinates through the public execution path", async () => {

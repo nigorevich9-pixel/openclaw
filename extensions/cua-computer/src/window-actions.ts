@@ -102,12 +102,33 @@ async function handleTargetedAct(
         "drag start",
       );
       const to = windowPointArgs(state, params, windowRef, params, "drag end");
+      if (
+        params.button !== undefined &&
+        params.button !== "left" &&
+        params.button !== "right" &&
+        params.button !== "middle"
+      ) {
+        throw new Error(
+          "COMPUTER_INVALID_REQUEST: button must be left, right, or middle for left_click_drag",
+        );
+      }
+      const modifiers = normalizeModifiers(params.modifiers, platform);
+      if (modifiers.length > 0 && platform === "win32" && params.deliveryMode !== "foreground") {
+        // The native Windows drag refuses background modifiers with a structured
+        // background_unavailable; refuse here first so the caller sees the
+        // recovery (deliveryMode:"foreground") instead of a driver retry loop.
+        throw new Error(
+          'COMPUTER_UNSUPPORTED_ACTION: modifier-held window drags require deliveryMode "foreground" on Windows; posted messages cannot carry live modifier-key state',
+        );
+      }
       args = {
         ...base,
         from_x: from.x,
         from_y: from.y,
         to_x: to.x,
         to_y: to.y,
+        ...(params.button ? { button: params.button } : {}),
+        ...(modifiers.length ? { modifier: modifiers } : {}),
         ...(from.from_zoom || to.from_zoom ? { from_zoom: true } : {}),
         ...(params.durationMs === undefined
           ? {}

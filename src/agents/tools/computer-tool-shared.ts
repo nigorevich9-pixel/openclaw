@@ -13,6 +13,8 @@ export const SCREENSHOT_QUALITY = 0.85;
 export const AFTER_ACTION_SCREENSHOT_DELAY_MS = 500;
 export const MAX_WAIT_SECONDS = 100;
 export const MAX_HOLD_SECONDS = 10;
+// The native drag wire caps duration_ms at 10 seconds on every backend.
+export const MAX_DRAG_SECONDS = 10;
 export const MODEL_OBSERVATION_MAX_ELEMENTS = 200;
 
 export type ComputerToolAction = ComputerUseV2ActionName | "take_control";

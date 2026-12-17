@@ -200,7 +200,15 @@ class DirectCuaDriverSession {
     });
   }
   async drag(
-    input: { fromX: number; fromY: number; toX: number; toY: number; durationMs?: bigint },
+    input: {
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      durationMs?: bigint;
+      button?: ClickButton;
+      modifier?: string[];
+    },
     signal?: AbortSignal,
   ) {
     return await this.invoke(signal, () =>

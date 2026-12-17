@@ -15,7 +15,7 @@ import {
 import { isStringOption } from "../../utils/string-readers.js";
 import { readFiniteNumberParam, readPositiveIntegerParam, readToolStringParam } from "./common.js";
 import type { ComputerObservationState, ComputerToolAction } from "./computer-tool-shared.js";
-import { MAX_HOLD_SECONDS } from "./computer-tool-shared.js";
+import { MAX_DRAG_SECONDS, MAX_HOLD_SECONDS } from "./computer-tool-shared.js";
 
 const LOCAL_ACTIONS = new Set<ComputerUseV2ActionName>(["screenshot", "wait"]);
 const INPUT_ACTIONS = new Set<ComputerUseV2ActionName>(
@@ -44,6 +44,7 @@ const COORDINATE_OPTIONAL_ACTIONS = new Set<ComputerToolAction>([
 
 const MODIFIER_TEXT_ACTIONS = new Set<ComputerToolAction>([
   ...ELEMENT_TARGETABLE_CLICK_ACTIONS,
+  "left_click_drag",
   "left_mouse_down",
   "left_mouse_up",
   "scroll",
@@ -206,6 +207,24 @@ export function buildComputerActParams(params: {
       }
       wire.fromX = start[0];
       wire.fromY = start[1];
+      const button = normalizeOptionalLowercaseString(input.button);
+      if (button !== undefined) {
+        if (!isStringOption(button, ["left", "right", "middle"] as const)) {
+          throw new Error("button must be left, right, or middle for left_click_drag");
+        }
+        wire.button = button;
+      }
+      // The native drag wire caps duration_ms at 10 seconds; reject a longer
+      // request instead of silently truncating a bounded hold.
+      const seconds = readFiniteNumberParam(input, "duration", {
+        min: 0,
+        minExclusive: true,
+        max: MAX_DRAG_SECONDS,
+        message: `duration must be >0 and <=${MAX_DRAG_SECONDS} seconds for left_click_drag`,
+      });
+      if (seconds !== undefined) {
+        wire.durationMs = Math.round(seconds * 1000);
+      }
       break;
     }
     case "scroll": {

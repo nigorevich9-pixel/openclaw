@@ -122,6 +122,8 @@ const ComputerActV1ParamsSchema = Type.Union([
     fromX: Type.Optional(Type.Number({ minimum: 0 })),
     fromY: Type.Optional(Type.Number({ minimum: 0 })),
     durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    button: Type.Optional(Type.Enum(["left", "right", "middle"] as const, { type: "string" })),
+    modifiers: Type.Optional(Type.String()),
     ...optionalScreenFields,
     ...optionalReferenceFields,
   }),

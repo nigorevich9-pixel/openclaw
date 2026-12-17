@@ -13,7 +13,7 @@ import {
   optionalStringEnum,
   stringEnum,
 } from "../schema/typebox.js";
-import { MAX_HOLD_SECONDS, MAX_WAIT_SECONDS } from "./computer-tool-shared.js";
+import { MAX_DRAG_SECONDS, MAX_HOLD_SECONDS, MAX_WAIT_SECONDS } from "./computer-tool-shared.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 
 export const COMPUTER_TOOL_ACTIONS = COMPUTER_USE_V1_ACTION_NAMES;
@@ -74,6 +74,10 @@ function buildComputerToolSchema(
   targetScope: "paired" | "node" | "session",
 ) {
   const supportsHold = actions.includes("hold_key");
+  const supportsDrag = actions.includes("left_click_drag");
+  const dragDurationNote = supportsDrag
+    ? `left_click_drag: >0 to ${MAX_DRAG_SECONDS} for a bounded pointer hold; `
+    : "";
   const accessibilityTarget = actions.includes("get_window_state")
     ? "get_window_state with windowRef"
     : actions.includes("get_accessibility_tree")
@@ -106,13 +110,17 @@ function buildComputerToolSchema(
     // Fixed bounds preserve the coordinate-pair contract across runtimes.
     coordinate: coordinatePair("[x, y] target in pixels of the most recent screenshot."),
     startCoordinate: coordinatePair("left_click_drag: [x, y] drag origin in screenshot pixels."),
+    button: optionalStringEnum(["left", "right", "middle"] as const, {
+      description:
+        'left_click_drag: pointer button held for the drag (default "left"). A right-button drag, or an Alt-modified left drag with deliveryMode:"foreground", produces bounded sustained pointer input that always releases when the drag ends.',
+    }),
     destinationCoordinate: coordinatePair(
       "browser_pointer drag destination [x, y] in viewport CSS pixels.",
       false,
     ),
     text: describedString(
       `type: text to type; ${supportsHold ? "key/hold_key" : "key"}: key combo such as "cmd+shift+t" or "Return"; ` +
-        'click/scroll actions: modifier keys to hold ("shift", "ctrl", "alt", "cmd").',
+        'click/scroll/drag actions: modifier keys to hold ("shift", "ctrl", "alt", "cmd").',
     ),
     scrollDirection: optionalStringEnum(COMPUTER_SCROLL_DIRECTIONS),
     scrollAmount: optionalPositiveIntegerSchema({
@@ -123,8 +131,8 @@ function buildComputerToolSchema(
       minimum: 0,
       maximum: MAX_WAIT_SECONDS,
       description: supportsHold
-        ? `Seconds. hold_key: >0 to ${MAX_HOLD_SECONDS}; wait: 0 to ${MAX_WAIT_SECONDS}.`
-        : `Seconds. wait: 0 to ${MAX_WAIT_SECONDS}; this does not extend a key tap.`,
+        ? `Seconds. hold_key: >0 to ${MAX_HOLD_SECONDS}; ${dragDurationNote}wait: 0 to ${MAX_WAIT_SECONDS}.`
+        : `Seconds. ${dragDurationNote}wait: 0 to ${MAX_WAIT_SECONDS}; this does not extend a key tap.`,
     }),
     screenIndex: optionalNonNegativeIntegerSchema(),
     frameId: describedString(

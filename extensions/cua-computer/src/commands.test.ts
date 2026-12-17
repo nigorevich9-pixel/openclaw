@@ -468,6 +468,78 @@ describe("cua-computer provider", () => {
     }
   });
 
+  it("maps a bounded Windows window drag with button and duration", async () => {
+    const { session, callTool } = windowDriver(() => actionResult("confirmedBackgroundAction"));
+    const computer = await execution(session, "win32");
+    const { elementRef: _elementRef, ...target } = await windowTarget(computer);
+    await computer.send("left_click_drag", {
+      ...target,
+      ...windowPoint,
+      fromX: 10,
+      fromY: 15,
+      button: "right",
+      durationMs: 800,
+    });
+    expect(callTool).toHaveBeenCalledWith(
+      "drag",
+      expect.objectContaining({
+        ...nativeWindow,
+        from_x: 10,
+        from_y: 15,
+        to_x: 20,
+        to_y: 30,
+        button: "right",
+        duration_ms: 800,
+      }),
+      undefined,
+    );
+  });
+
+  it("refuses a Windows modifier drag without foreground delivery before the driver", async () => {
+    const { session, callTool } = windowDriver(() => actionResult("confirmedBackgroundAction"));
+    const computer = await execution(session, "win32");
+    const { elementRef: _elementRef, ...target } = await windowTarget(computer);
+    await expect(
+      computer.send("left_click_drag", {
+        ...target,
+        ...windowPoint,
+        fromX: 10,
+        fromY: 15,
+        modifiers: "alt",
+        deliveryMode: "background",
+      }),
+    ).rejects.toThrow(
+      'COMPUTER_UNSUPPORTED_ACTION: modifier-held window drags require deliveryMode "foreground" on Windows',
+    );
+    // The refusal happens before dispatch: no drag ever reaches the driver.
+    expect(callTool).not.toHaveBeenCalledWith("drag", expect.anything(), undefined);
+  });
+
+  it("maps an Alt-modified foreground Windows window drag through SendInput fields", async () => {
+    const { session, callTool } = windowDriver(() => actionResult("confirmedBackgroundAction"));
+    const computer = await execution(session, "win32");
+    const { elementRef: _elementRef, ...target } = await windowTarget(computer);
+    await computer.send("left_click_drag", {
+      ...target,
+      ...windowPoint,
+      fromX: 10,
+      fromY: 15,
+      modifiers: "alt",
+      deliveryMode: "foreground",
+      durationMs: 2_000,
+    });
+    expect(callTool).toHaveBeenCalledWith(
+      "drag",
+      expect.objectContaining({
+        ...nativeWindow,
+        modifier: ["alt"],
+        delivery_mode: "foreground",
+        duration_ms: 2_000,
+      }),
+      undefined,
+    );
+  });
+
   it("maps remaining discovery, window lifecycle, and semantic actions", async () => {
     const { session, callTool, getCursorPosition } = windowDriver((name) => {
       if (name === "get_accessibility_tree") {
@@ -648,6 +720,39 @@ describe("cua-computer desktop frames", () => {
     await computer.send("key", { keys: "ctrl+enter" });
     expect(typeText).toHaveBeenCalledWith("hello", undefined);
     expect(pressKey).toHaveBeenCalledWith({ key: "enter", modifiers: ["ctrl"] }, undefined);
+  });
+
+  it("passes drag button, modifiers, and duration through the desktop SDK path", async () => {
+    const { computer, screen, drag } = await desktopExecution();
+    await computer.send("left_click_drag", {
+      ...frameTarget(screen),
+      fromX: 10,
+      fromY: 12,
+      x: 30,
+      y: 40,
+      button: "right",
+      modifiers: "alt",
+      durationMs: 900,
+    });
+    expect(drag).toHaveBeenCalledExactlyOnceWith(
+      {
+        fromX: 10,
+        fromY: 12,
+        toX: 30,
+        toY: 40,
+        button: ClickButton.Right,
+        modifier: ["alt"],
+        durationMs: 900n,
+      },
+      undefined,
+    );
+  });
+
+  it("keeps hold_key an honest refusal that names the bounded drag route", async () => {
+    const { computer } = await desktopExecution();
+    await expect(computer.send("hold_key", { keys: "w", durationMs: 500 })).rejects.toThrow(
+      /hold_key; this driver supports key taps only/,
+    );
   });
 
   it("turns a direct SDK refusal into a typed computer error", async () => {

@@ -42,7 +42,7 @@ var isNodeWorkerComputerInput = (() => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^modifiers$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
-      /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^fromX$|^fromY$|^durationMs$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
+      /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^fromX$|^fromY$|^durationMs$|^button$|^modifiers$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /(^action$|^executionId$|^displayFrameId$|^x$|^y$|^modifiers$|^screenIndex$|^refWidth$|^windowRef$|^elementRef$|^observationId$|^deliveryMode$)/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
@@ -290,6 +290,15 @@ var isNodeWorkerComputerInput = (() => {
                   typeof value.params.durationMs == "bigint"
                 ) ||
                   value.params.durationMs >= 0))) &&
+            (value.params.button === void 0 ||
+              !("button" in value.params) ||
+              (typeof value.params.button == "string" &&
+                (value.params.button === "left" ||
+                  value.params.button === "right" ||
+                  value.params.button === "middle"))) &&
+            (value.params.modifiers === void 0 ||
+              !("modifiers" in value.params) ||
+              typeof value.params.modifiers == "string") &&
             (value.params.screenIndex === void 0 ||
               !("screenIndex" in value.params) ||
               (Number.isInteger(value.params.screenIndex) &&

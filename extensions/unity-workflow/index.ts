@@ -37,6 +37,7 @@ import {
   saveState,
   workflowDir,
 } from "./src/io.js";
+import { knowledgeSearchTool } from "./src/knowledge-search.js";
 import { developerRecipePointers, knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
@@ -101,6 +102,7 @@ export default definePluginEntry({
     api.registerTool(studioPlatformTool, { name: "studio_platform" });
     api.registerTool(inspectTool(), { name: "workflow_inspect" });
     api.registerTool((ctx) => recoverTool(ctx), { name: "workflow_recover" });
+    api.registerTool(knowledgeSearchTool(), { name: "unity_kb_search" });
 
     api.on("subagent_spawned", async (event, ctx) => {
       const projectPath = await projectForSession(ctx.requesterSessionKey);

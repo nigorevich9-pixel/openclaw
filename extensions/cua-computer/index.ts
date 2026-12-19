@@ -116,6 +116,12 @@ export default definePluginEntry({
     if (!artifactVerification.ok) {
       api.logger.error(artifactVerification.diagnostic);
     }
-    registerComputerUseProvider(api, createCuaComputerProvider());
+    registerComputerUseProvider(
+      api,
+      createCuaComputerProvider({
+        // U1 audit log for bounded hold_key: the plugin host owns the sink.
+        audit: (entry) => api.logger.info(`cua-computer hold_key audit: ${JSON.stringify(entry)}`),
+      }),
+    );
   },
 });

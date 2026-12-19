@@ -106,6 +106,44 @@ function normalizeKey(raw: string, platform: NodeJS.Platform): string {
   throw unsupportedKey(`unknown key ${JSON.stringify(raw)}`);
 }
 
+/**
+ * Parse a hold_key keys string: one or more key names separated by "+", ","
+ * or whitespace, held simultaneously. Modifiers in the list are held as
+ * modifier keys; the same validation strictness as chords applies (unknown
+ * keys and layout-dependent single characters are refused, not guessed).
+ */
+export function parseHoldKeys(
+  value: string | undefined,
+  platform: NodeJS.Platform,
+): { keys: string[]; modifiers: string[] } {
+  const segments = (value ?? "")
+    .split(/[,+\s]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (segments.length === 0) {
+    throw unsupportedKey("hold_key requires at least one key");
+  }
+  const keys: string[] = [];
+  const modifiers: string[] = [];
+  for (const segment of segments) {
+    const normalizedModifier = modifierAlias(segment, platform);
+    if (normalizedModifier) {
+      if (!modifiers.includes(normalizedModifier)) {
+        modifiers.push(normalizedModifier);
+      }
+      continue;
+    }
+    const normalizedKey = normalizeKey(segment, platform);
+    if (!keys.includes(normalizedKey)) {
+      keys.push(normalizedKey);
+    }
+  }
+  if (keys.length === 0) {
+    throw unsupportedKey("hold_key requires at least one non-modifier key");
+  }
+  return { keys, modifiers };
+}
+
 export function parseKeyChord(value: string | undefined, platform: NodeJS.Platform) {
   const segments = value?.split("+").map((entry) => entry.trim()) ?? [];
   const rawKey = segments.pop();

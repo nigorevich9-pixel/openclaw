@@ -36,6 +36,12 @@ import {
   type CuaFrameState,
 } from "./frame.js";
 import { handleRecordingAct } from "./recording-actions.js";
+import {
+  HOLD_KEY_MAX_DURATION_MS,
+  createWindowsKeyHoldBackend,
+  holdKeys,
+  type HoldAuditEntry,
+} from "./windows-key-hold.js";
 
 const CUA_TARGETED_ACTION_NAMES = new Set([
   "left_click",
@@ -49,6 +55,7 @@ const CUA_TARGETED_ACTION_NAMES = new Set([
   "scroll",
   "type",
   "key",
+  "hold_key",
 ] as const);
 
 async function handleTargetedAct(
@@ -56,6 +63,7 @@ async function handleTargetedAct(
   driver: CuaDriverSession,
   state: CuaFrameState,
   params: CuaComputerActParams,
+  audit?: (entry: HoldAuditEntry) => void,
   signal?: AbortSignal,
 ): Promise<string> {
   const { ref: windowRef, target } = requireWindowTarget(driver, state, params);
@@ -201,6 +209,49 @@ async function handleTargetedAct(
       };
       break;
     }
+    case "hold_key": {
+      // Bounded in-process Windows key hold (U1-U4). Never travels the driver
+      // wire: the driver contract is taps only. The window target comes from
+      // the grant-filtered frame state, so a missing grant refuses here.
+      if (platform !== "win32") {
+        throw new Error(
+          "COMPUTER_UNSUPPORTED_ACTION: hold_key sustained keyboard input is Windows-only on this provider",
+        );
+      }
+      if (element) {
+        throw new Error(
+          "COMPUTER_UNSUPPORTED_ACTION: hold_key has no element target; sustained keys go to the granted window",
+        );
+      }
+      if (params.durationMs === undefined) {
+        throw new Error("COMPUTER_INVALID_REQUEST: durationMs is required for hold_key");
+      }
+      if (params.durationMs <= 0) {
+        throw new Error("COMPUTER_INVALID_REQUEST: hold_key durationMs must be >0");
+      }
+      const backend = await createWindowsKeyHoldBackend();
+      const result = await holdKeys({
+        backend,
+        pid: target.pid,
+        windowId: target.windowId,
+        keys: params.keys ?? "",
+        durationMs: Math.min(HOLD_KEY_MAX_DURATION_MS, params.durationMs),
+        ...(signal ? { signal } : {}),
+        ...(audit ? { audit } : {}),
+      });
+      return JSON.stringify({
+        ok: true,
+        details: {
+          action: "hold_key",
+          status: result.status,
+          ...(result.reason ? { reason: result.reason } : {}),
+          keys: result.keys,
+          modifiers: result.modifiers,
+          durationMs: result.durationMs,
+          ...(result.releaseFailed ? { releaseFailed: true } : {}),
+        },
+      });
+    }
     default:
       throw new Error(`COMPUTER_UNSUPPORTED_ACTION: ${params.action}`);
   }
@@ -232,7 +283,7 @@ export async function handleWindowAct(
     CUA_TARGETED_ACTION_NAMES.has(input.action as never) &&
     (input.windowRef || input.elementRef)
   ) {
-    return await handleTargetedAct(platform, driver, state, input, signal);
+    return await handleTargetedAct(platform, driver, state, input, execution.audit, signal);
   }
   if ((CUA_WIRE_ACTION_NAMES as readonly string[]).includes(input.action)) {
     return await handleDesktop(platform, driver, state, params, signal);

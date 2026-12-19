@@ -91,8 +91,10 @@ const VALUE_READBACK_EVIDENCE = 0 as import("@trycua/cua-driver").ActionEvidence
 export function platformActions(platform: NodeJS.Platform): ComputerUseV2ActionName[] {
   return COMPUTER_USE_V2_ACTION_NAMES.filter(
     (action) =>
-      action !== "hold_key" &&
       action !== "wait" &&
+      // hold_key is the bounded in-process Windows key-hold backend; other
+      // platforms keep the honest key-taps-only capability.
+      (platform === "win32" || action !== "hold_key") &&
       (platform === "linux" || (action !== "left_mouse_down" && action !== "left_mouse_up")),
   );
 }

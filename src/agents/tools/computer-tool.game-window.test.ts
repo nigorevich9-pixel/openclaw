@@ -96,19 +96,69 @@ describe("scoped game window computer tool", () => {
     );
   });
 
-  it("names a sustained hold as unsupported and offers the bounded drag the driver already has", async () => {
+  it("advertises the bounded hold_key on the grant and refuses it before the window is bound", async () => {
     const tool = createComputerTool({ gameWindow: grant });
     const actions = readActionEnum(tool);
     expect(actions).toContain("right_click");
     expect(actions).toContain("left_click_drag");
-    expect(actions).not.toContain("hold_key");
-    const refusal = await tool.execute("hold", { action: "hold_key", text: "w", duration: 0.2 });
-    expect(code(refusal)).toBe("COMPUTER_UNSUPPORTED_ACTION");
-    // The refusal must name the bounded pointer route instead of pretending a
-    // key hold exists: right-button drag or Alt+left drag with a duration.
-    expect(JSON.stringify(refusal)).toContain("left_click_drag");
-    expect(JSON.stringify(refusal)).toContain("always releases");
-    expect(tool.description).toContain("always release");
+    // hold_key is part of the grant allowlist: the bounded Windows key hold.
+    expect(actions).toContain("hold_key");
+    expect(tool.description).toContain("hold_key");
+    expect(tool.description).toContain("always releases");
+    // Without list_windows the build is unbound: no window can be granted.
+    const unbound = await tool.execute("hold", { action: "hold_key", text: "w", duration: 0.5 });
+    expect(code(unbound)).toBe("QA_GAME_WINDOW_UNBOUND");
+  });
+
+  it("routes a bounded hold_key with duration onto the registered window wire", async () => {
+    resetComputerToolMocks();
+    registerGameWindowSubjectResolver(async () => subject);
+    const tool = createComputerTool({ gameWindow: grant });
+    const windowRef = "cua:v2:window:player";
+    listNodesMock.mockResolvedValue([
+      macComputerNode({
+        platform: "windows",
+        displayName: grant.node,
+        computerUse: v2Descriptor([
+          "list_windows",
+          "bring_to_front",
+          "get_window_state",
+          "hold_key",
+        ]),
+      }),
+    ]);
+    callGatewayToolMock.mockResolvedValueOnce({
+      payload: {
+        ok: true,
+        details: {
+          windows: [{ windowRef, pid: subject.pid, windowId: subject.windowId }],
+        },
+      },
+    });
+    await tool.execute("list", { action: "list_windows" });
+    // A foreign windowRef never reaches the wire.
+    expect(
+      code(
+        await tool.execute("wrong-window", {
+          action: "hold_key",
+          windowRef: "cua:v2:window:other",
+          text: "w",
+          duration: 0.5,
+        }),
+      ),
+    ).toBe("QA_GAME_WINDOW_MISMATCH");
+    await tool.execute("hold", {
+      action: "hold_key",
+      windowRef,
+      text: "ctrl+w",
+      duration: 1.5,
+    });
+    expect(readLastComputerActParams("hold_key")).toMatchObject({
+      action: "hold_key",
+      windowRef,
+      keys: "ctrl+w",
+      durationMs: 1500,
+    });
   });
 
   it("lands a bounded right-button drag with duration on the registered window wire", async () => {

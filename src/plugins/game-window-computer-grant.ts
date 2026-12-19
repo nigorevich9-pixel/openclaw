@@ -14,6 +14,7 @@ export const GAME_WINDOW_COMPUTER_ACTIONS = [
   "left_click_drag",
   "type",
   "key",
+  "hold_key",
 ] as const;
 
 export function gameWindowGrantActions(): string {

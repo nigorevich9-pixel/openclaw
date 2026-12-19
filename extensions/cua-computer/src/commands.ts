@@ -241,9 +241,14 @@ async function handleDesktopAct(
   const desktopParams = params as CuaComputerActParams;
   assertPrimaryDisplay(desktopParams.screenIndex);
   if (desktopParams.action === "hold_key") {
+    // U1 deny-by-default: desktop-scope sustained key injection is refused on
+    // every platform; on Windows the bounded hold exists only through the
+    // grant-filtered window-targeted path (windowRef required).
     throw new Error(
-      "COMPUTER_UNSUPPORTED_ACTION: hold_key; this driver supports key taps only. " +
-        "Use left_click_drag with button/modifiers and durationMs for a bounded pointer hold that always releases.",
+      platform === "win32"
+        ? "COMPUTER_UNSUPPORTED_ACTION: hold_key requires windowRef for the registered game window on Windows; desktop-scope sustained key injection is refused. For sustained pointer input use left_click_drag with button/modifiers and durationMs (bounded, always releases)."
+        : "COMPUTER_UNSUPPORTED_ACTION: hold_key; this driver supports key taps only. " +
+            "Use left_click_drag with button/modifiers and durationMs for a bounded pointer hold that always releases.",
     );
   }
   if (desktopParams.action === "left_mouse_down" || desktopParams.action === "left_mouse_up") {
@@ -391,7 +396,10 @@ async function handleDesktopAct(
   );
 }
 
-export function createCuaComputerProvider(): ComputerUseProvider {
+export function createCuaComputerProvider(options?: {
+  /** Optional host-owned hold_key audit sink (U1 audit log). */
+  audit?: (entry: import("./windows-key-hold.js").HoldAuditEntry) => void;
+}): ComputerUseProvider {
   const platform = process.platform;
   const env = process.env;
   const macOsEndpoint = platform === "darwin" ? resolveMacOsMcpEndpoint(env) : undefined;
@@ -471,7 +479,11 @@ export function createCuaComputerProvider(): ComputerUseProvider {
       }
       const executionDriver = createDriver();
       const resources = createLazyCuaExecutionResources();
-      const executionState: CuaExecutionState = { resources, recording: {} };
+      const executionState: CuaExecutionState = {
+        resources,
+        recording: {},
+        ...(options?.audit ? { audit: options.audit } : {}),
+      };
       const queue = new KeyedAsyncQueue();
       const frameState: CuaFrameState = { generation: executionDriver.generation };
       const prepareExecution = async (signal?: AbortSignal) => {

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { LoadedLaunchAgentState } from "../../src/daemon/launchd-runtime.ts";
 import type { ManagedGatewayBinding } from "../../src/daemon/managed-gateway-bindings.ts";
+import { formatServiceInspectionDetail } from "../../src/daemon/service-runtime.ts";
 import type { GatewayServiceState } from "../../src/daemon/service-types.ts";
 import { hasErrnoCode } from "../../src/infra/errno.ts";
 import { hasCommandProcessCleanupError } from "../../src/process/exec-result.ts";
@@ -190,14 +191,16 @@ export async function resolveLiveManagedGatewayDistFence(
   } = {},
 ): Promise<LiveGatewayDistFenceResult> {
   const env = options.env ?? process.env;
-  const unknown = {
-    refuse: true,
-    message:
-      "[openclaw] Cannot verify that test preparation is separate from managed Gateway artifacts. Use the existing isolated test runner; no checkout artifacts were rebuilt.",
-  } as const;
+  const unknown = (detail: string) =>
+    ({
+      refuse: true,
+      message: `[openclaw] Cannot verify that artifact mutation is separate from managed Gateway artifacts. ${detail} Check native Gateway service state and inventory; use an isolated checkout for packaging or tests. No checkout artifacts were rebuilt.`,
+    }) as const;
   const bindings = await resolveFenceBindings(env, options.requireVerified);
   if (!bindings) {
-    return options.requireVerified ? unknown : { refuse: false };
+    return options.requireVerified
+      ? unknown("Managed Gateway discovery failed or was incomplete.")
+      : { refuse: false };
   }
 
   const root = path.resolve(checkoutRoot);
@@ -207,11 +210,13 @@ export async function resolveLiveManagedGatewayDistFence(
     state: LoadedLaunchAgentState;
   }> = [];
   let unverified = false;
+  const inspectionIssues: string[] = [];
   for (const binding of bindings) {
     try {
       const runtime = await loadFenceRuntime();
       if (!runtime) {
         unverified = true;
+        inspectionIssues.push("Service inspection runtime could not load.");
         continue;
       }
       if (options.requireVerified && process.platform === "linux") {
@@ -242,6 +247,17 @@ export async function resolveLiveManagedGatewayDistFence(
       }
       // A discovered sibling keeps its own selectors, rather than ambient profile overrides.
       const state = await runtime.readManagedGatewayBindingState(binding);
+      // A stopped native owner cannot use its former entrypoint. In particular,
+      // recovery after dist was removed must not require the missing entrypoint
+      // to resolve to a real file. Queued/Running Windows tasks still hold the fence.
+      const occupiedWindowsTask =
+        process.platform === "win32" &&
+        !binding.windowsStartupEntry &&
+        (state.runtime?.state === "Running" || state.runtime?.state === "Queued");
+      const live = runtime.isGatewayServiceStateLive(state) || occupiedWindowsTask;
+      if (!live && state.runtime?.status === "stopped" && state.loadState.status !== "unknown") {
+        continue;
+      }
       const matches = await gatewayServiceCommandOverlapsPhysicalCheckout(
         root,
         state.command,
@@ -259,16 +275,20 @@ export async function resolveLiveManagedGatewayDistFence(
           state.runtime?.status !== "stopped" ||
           runtime.isGatewayServiceStateLive(state),
         );
+        if (unverified)
+          inspectionIssues.push(
+            `${runtime.describeManagedGatewayBinding(binding, state)}: artifact location unavailable (runtime ${state.runtime?.status ?? "unknown"}).`,
+          );
         continue;
       }
-      // Scheduler occupancy can hold old argv or a pending launch without proving
-      // the current command is running. It fences overlapping outputs, not service control.
-      const occupiedWindowsTask =
-        process.platform === "win32" &&
-        !binding.windowsStartupEntry &&
-        (state.runtime?.state === "Running" || state.runtime?.state === "Queued");
-      if (!runtime.isGatewayServiceStateLive(state) && !occupiedWindowsTask) {
-        unverified ||= state.runtime?.status !== "stopped" || state.loadState.status === "unknown";
+      if (!live) {
+        const uncertain =
+          state.runtime?.status !== "stopped" || state.loadState.status === "unknown";
+        unverified ||= uncertain;
+        if (uncertain)
+          inspectionIssues.push(
+            `${runtime.describeManagedGatewayBinding(binding, state)}: offline state unavailable (${state.runtime?.status ?? "unknown"}).`,
+          );
         continue;
       }
       holds.push({ owner: runtime.describeManagedGatewayBinding(binding, state), binding, state });
@@ -277,10 +297,13 @@ export async function resolveLiveManagedGatewayDistFence(
         throw error;
       }
       unverified = true;
+      inspectionIssues.push(formatServiceInspectionDetail(error));
     }
   }
   if (holds.length === 0) {
-    return options.requireVerified && unverified ? unknown : { refuse: false };
+    return options.requireVerified && unverified
+      ? unknown(inspectionIssues.slice(0, 3).join(" "))
+      : { refuse: false };
   }
 
   const runtime = await loadFenceRuntime();

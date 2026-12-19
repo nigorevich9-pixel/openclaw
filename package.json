@@ -1907,7 +1907,7 @@
     "ci:timings:refit": "node --import ./scripts/tsx.mjs scripts/ci-refit-test-timings.mts",
     "ci:timings:recent": "node scripts/ci-run-timings.mjs --recent 10",
     "ci:timings:trend": "node scripts/ci-run-timings.mjs --trend-hours 72 --compare-hours 12",
-    "clean:dist": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\"",
+    "clean:dist": "node --import ./scripts/tsx.mjs scripts/clean-dist.mts",
     "codex-app-server:protocol:check": "node --import ./scripts/tsx.mjs scripts/check-codex-app-server-protocol.ts",
     "codex-app-server:protocol:sync": "node --import ./scripts/tsx.mjs scripts/sync-codex-app-server-protocol.ts",
     "codex-app-server:validators:gen": "node --import ./scripts/tsx.mjs scripts/generate-codex-validators.mts",

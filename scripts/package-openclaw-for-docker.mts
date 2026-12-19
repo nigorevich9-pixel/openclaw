@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveTimerTimeoutMs } from "../packages/normalization-core/src/number-coercion.ts";
+import { assertDistMutationAllowed, cleanDistForBuild } from "./clean-dist.mts";
 import {
   booleanFlag,
   parseFlagArgs,
@@ -18,7 +19,6 @@ import { DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV } from "./lib/bundled-plugin-build
 import { toErrorObject } from "./lib/error-format.mts";
 import { terminateManagedChild } from "./lib/managed-child-process.mts";
 import { resolveNpmJsonEntries } from "./lib/npm-json-output.mts";
-import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import {
   LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH,
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
@@ -422,10 +422,7 @@ export async function buildPackageArtifacts(
     "OPENCLAW_DOCKER_PACKAGE_BUILD_TIMEOUT_MS",
     DEFAULT_PACKAGE_BUILD_TIMEOUT_MS,
   );
-  const distDir = path.join(sourceDir, "dist");
-  assertRealOutputRoot(distDir);
-  console.error("==> Cleaning OpenClaw package artifacts");
-  await fs.rm(distDir, { force: true, recursive: true });
+  await cleanDistForBuild(sourceDir);
 
   // Frozen sources own their build entrypoint and may predate clean:dist.
   console.error("==> Building OpenClaw package artifacts");
@@ -812,6 +809,7 @@ export async function packOpenClawPackageForDocker(
   outputPath: string,
   packageOptions: PackageOptions = {},
 ) {
+  await assertDistMutationAllowed(sourcePath);
   const runCaptureImpl = packageOptions.runCaptureImpl ?? runCapture;
   const prepareChangelog =
     packageOptions.prepareChangelog ??

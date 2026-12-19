@@ -520,7 +520,7 @@ export async function runBuildAllSteps(
   // enter here before clean:dist can delete hashed modules a live Gateway still imports.
   const fence = await resolveLiveManagedGatewayDistFence(params.cwd ?? process.cwd(), {
     env: buildEnv,
-    requireVerified: params.requireVerifiedGatewayFence,
+    requireVerified: params.requireVerifiedGatewayFence ?? process.platform === "win32",
     outputPaths: listTsdownOutputRoots(),
   });
   params.signal?.throwIfAborted();

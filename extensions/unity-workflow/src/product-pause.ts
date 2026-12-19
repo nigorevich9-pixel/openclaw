@@ -107,4 +107,5 @@ export async function pauseAdmission({
   );
   if (match)
     return `PRODUCT_PAUSED_BY_OWNER: ${match}. Do not start, resume or modify this product. Read-only inspection and owner discussion remain allowed; wait for the owner to remove the pause.`;
+  return undefined;
 }

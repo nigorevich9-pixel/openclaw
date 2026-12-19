@@ -2,7 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rmdir, writeFile } from "node:fs/
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
-import { targetViewport, viewportProblem } from "./build-preflight.js";
+import { viewportProblem } from "./build-preflight.js";
 import { qaRejection } from "./developer-recovery.js";
 import { PINNED_EDITOR, editorVersionError, projectVersionError } from "./editor-version.js";
 import { hasVisualCriteria, interactionRequirements, sceneHashes } from "./evidence.js";
@@ -21,7 +21,7 @@ import {
   readEditorVersion,
 } from "./io.js";
 import { developerRecipes, knowledgeAdvice } from "./knowledge.js";
-import { advance, markDeveloperProgress } from "./logic.js";
+import { advance } from "./logic.js";
 import { frameSize, playerFrameMatches } from "./player-frame.js";
 import { startupSceneError } from "./startup-scene.js";
 import {

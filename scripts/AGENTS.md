@@ -41,6 +41,8 @@ Own local tooling, script wrappers, generated-artifact helper rules.
 
 ## Execution Gotchas
 
+- Studio nodes (incident 2026-12-19): package only from a new detached worktree, never the active Gateway checkout. Check the managed Gateway fence before destructive artifact cleanup, not after. Use the studio `workflows/platform/package-openclaw-isolated.ps1` entrypoint and do not share generated outputs or dependencies.
+
 - Fs-safe dependency trouble: follow [on-demand vendoring instructions](vendor-fs-safe.md); vendor contents local, registry dependencies default.
 - Trusted normal checkout missing dependencies: `pnpm install --frozen-lockfile`, retry once before diagnosing code defect.
 - Formatting: `pnpm format` defaults locally to the pinned Bun fork, with an oxfmt fallback; `OPENCLAW_FORMAT_TOOL=oxfmt` forces oxfmt. CI checks oxfmt/Bun parity. Generated-artifact gates retain oxfmt; see [caller inventory](README.md#formatting-and-lint-selection). Typechecking: repository `tsgo` lanes. Scope: `pnpm changed:lanes --json`; targeted tests/checks. Avoiding worktree reconciliation: `node scripts/run-vitest.mjs` with ready dependencies.

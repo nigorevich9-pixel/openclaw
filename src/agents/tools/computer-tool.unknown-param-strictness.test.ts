@@ -1,0 +1,166 @@
+// Ticket 6e7581271d72e573 (computer-tool-input-diagnostics): fail-fast schema
+// strictness. QA runs 152d80bc and 81afc47e emitted
+// confabulated parameter names (windowRefLocal, observationIdLocal, nodeLocal,
+// targetLocal, durationSeconds, deliveryModeValue, and `key` instead of the
+// declared `text`); harness schema validation silently dropped the unknown
+// properties, and the game-window grant path turned that into a baffling
+// QA_GAME_WINDOW_MISMATCH after repeated retries. The strictness check rejects
+// unknown names before dispatch, with closest-declared suggestions derived
+// from the declared schema properties.
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  registerGameWindowSubjectResolver,
+  resetGameWindowSubjectResolverForTests,
+} from "../../plugins/game-window-computer-grant.js";
+import {
+  callGatewayToolMock,
+  createComputerTool,
+  listNodesMock,
+  macComputerNode,
+  readLastComputerActParams,
+  resetComputerToolMocks,
+  v2Descriptor,
+} from "./computer-tool.test-helpers.js";
+
+const grant = {
+  node: "Local-Unity-QA-User",
+  agentId: "qa",
+  sessionKey: "agent:qa:subagent:run-strictness",
+};
+const subject = {
+  projectPath: "D:/Projects/sandbox-3d-prototype",
+  exePath: "D:/Projects/sandbox-3d-prototype/Builds/Windows-1797484879032/sandbox-3d-prototype.exe",
+  exeSha256: "9806abde4a406ed68647e9505852c49f6aa72a372f4f084e2aa2821affea57a2",
+  pid: 57544,
+  windowId: 7080956,
+};
+const windowRef = "cua:v2:window:sandbox-3d";
+const ACTIONS = [
+  "list_windows",
+  "bring_to_front",
+  "get_window_state",
+  "hold_key",
+  "key",
+  "left_click",
+  "left_click_drag",
+];
+
+afterEach(() => {
+  resetGameWindowSubjectResolverForTests();
+});
+
+function detailsOf(result: { details?: unknown }): Record<string, unknown> {
+  return result.details && typeof result.details === "object"
+    ? (result.details as Record<string, unknown>)
+    : {};
+}
+
+async function boundTool() {
+  resetComputerToolMocks();
+  registerGameWindowSubjectResolver(async () => subject);
+  const tool = createComputerTool({ gameWindow: grant });
+  listNodesMock.mockResolvedValue([
+    macComputerNode({
+      platform: "windows",
+      displayName: grant.node,
+      computerUse: v2Descriptor(ACTIONS),
+    }),
+  ]);
+  callGatewayToolMock.mockResolvedValueOnce({
+    payload: {
+      ok: true,
+      details: { windows: [{ windowRef, pid: subject.pid, windowId: subject.windowId }] },
+    },
+  });
+  await tool.execute("list", { action: "list_windows" });
+  return tool;
+}
+
+describe("6e7581271d72e573 strictness: confabulated parameter names fail fast", () => {
+  it("rejects unknown names with closest-declared suggestions before any dispatch", async () => {
+    const tool = createComputerTool();
+    const result = await tool.execute("t1", {
+      action: "hold_key",
+      windowRefLocal: windowRef,
+      observationIdLocal: "obs-1",
+      nodeLocal: grant.node,
+      targetLocal: "node",
+    });
+    expect(detailsOf(result).code).toBe("UNKNOWN_PARAMETER");
+    const message = String(detailsOf(result).message ?? "");
+    expect(message).toContain("unknown parameter windowRefLocal; expected windowRef");
+    expect(message).toContain("unknown parameter observationIdLocal; expected observationId");
+    expect(message).toContain("unknown parameter nodeLocal; expected node");
+    expect(message).toContain("unknown parameter targetLocal; expected target");
+    // No confabulated call may reach the wire.
+    let dispatched = true;
+    try {
+      readLastComputerActParams("hold_key");
+    } catch {
+      dispatched = false;
+    }
+    expect(dispatched).toBe(false);
+  });
+
+  it("suggests duration for durationSeconds and leaves genuinely unrelated names unsuggested", async () => {
+    const tool = createComputerTool();
+    const seconds = await tool.execute("t2", { action: "wait", durationSeconds: 2 });
+    expect(detailsOf(seconds).code).toBe("UNKNOWN_PARAMETER");
+    expect(String(detailsOf(seconds).message)).toContain(
+      "unknown parameter durationSeconds; expected duration",
+    );
+    const delivery = await tool.execute("t3", {
+      action: "hold_key",
+      windowRef,
+      text: "w",
+      deliveryModeValue: "foreground",
+    });
+    expect(String(detailsOf(delivery).message)).toContain(
+      "unknown parameter deliveryModeValue; expected deliveryMode",
+    );
+    // `key` shares no meaningful prefix with any declared name (the key combo
+    // lives in `text`), so it is rejected without a false suggestion.
+    const keyCall = await tool.execute("t4", { action: "key", key: "w" });
+    expect(String(detailsOf(keyCall).message)).toContain("unknown parameter key");
+    expect(String(detailsOf(keyCall).message)).not.toContain("expected key");
+  });
+
+  it("grant path: the QA corrupted-name shape is refused pre-dispatch with UNKNOWN_PARAMETER", async () => {
+    const tool = await boundTool();
+    const result = await tool.execute("hold1", {
+      action: "hold_key",
+      windowRefLocal: windowRef,
+      observationIdLocal: "obs-1",
+      nodeLocal: grant.node,
+      targetLocal: "node",
+      key: "w",
+      durationSeconds: 0.8,
+      deliveryModeValue: "foreground",
+    });
+    expect(detailsOf(result).code).toBe("UNKNOWN_PARAMETER");
+    const message = String(detailsOf(result).message ?? "");
+    expect(message).toContain("unknown parameter windowRefLocal; expected windowRef");
+    expect(message).toContain("unknown parameter observationIdLocal; expected observationId");
+    expect(message).toContain("unknown parameter durationSeconds; expected duration");
+    expect(message).toContain("unknown parameter deliveryModeValue; expected deliveryMode");
+    expect(message).toContain("unknown parameter key");
+    let dispatched = true;
+    try {
+      readLastComputerActParams("hold_key");
+    } catch {
+      dispatched = false;
+    }
+    expect(dispatched).toBe(false);
+  });
+
+  it("control: plain declared names still route onto the registered window wire", async () => {
+    const tool = await boundTool();
+    await tool.execute("hold", { action: "hold_key", windowRef, text: "w", duration: 0.8 });
+    expect(readLastComputerActParams("hold_key")).toMatchObject({
+      action: "hold_key",
+      windowRef,
+      keys: "w",
+      durationMs: 800,
+    });
+  });
+});

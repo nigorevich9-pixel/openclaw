@@ -131,6 +131,53 @@ function prepareComputerArguments(args: unknown): unknown {
   return prepared;
 }
 
+function commonPrefixLength(a: string, b: string): number {
+  const max = Math.min(a.length, b.length);
+  let index = 0;
+  while (index < max && a[index] === b[index]) {
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * Suggests the declared parameter name a confabulated key most likely meant.
+ * Confabulated names share a long prefix with the real name (windowRefLocal ->
+ * windowRef, durationSeconds -> duration); unrelated names get no suggestion.
+ */
+function closestDeclaredParameterName(
+  name: string,
+  declared: ReadonlySet<string>,
+): string | undefined {
+  const lowered = name.toLowerCase();
+  let best: string | undefined;
+  let bestScore = 0;
+  for (const candidate of declared) {
+    const score = commonPrefixLength(lowered, candidate.toLowerCase());
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+  return bestScore >= 4 ? best : undefined;
+}
+
+function unknownParameterMessage(
+  params: Record<string, unknown>,
+  declared: ReadonlySet<string>,
+): string | undefined {
+  const unknown = Object.keys(params).filter((key) => !declared.has(key));
+  if (unknown.length === 0) {
+    return undefined;
+  }
+  return unknown
+    .map((key) => {
+      const closest = closestDeclaredParameterName(key, declared);
+      return closest ? `unknown parameter ${key}; expected ${closest}` : `unknown parameter ${key}`;
+    })
+    .join("; ");
+}
+
 function listedGameWindows(details: ComputerActResult["details"]): ListedGameWindow[] {
   const windows = details && Array.isArray(details.windows) ? details.windows : [];
   return windows.flatMap((entry) => {
@@ -206,6 +253,24 @@ export function createComputerTool(options?: {
     ),
     grantedTargetScope,
   );
+  // Fail-fast parameter strictness (ticket 6e7581271d72e573): harness schema
+  // validation silently drops unknown properties, so a confabulated parameter
+  // name (windowRefLocal instead of windowRef) otherwise surfaces only as a
+  // confusing missing-parameter refusal after repeated retries. Allowed names
+  // derive from the declared schema properties, never a hardcoded list.
+  const declaredParameterNames = new Set<string>([
+    ...Object.keys((parameterSchema as { properties?: Record<string, unknown> }).properties ?? {}),
+    // Routing and gateway parameters the tool code reads regardless of target
+    // scope. Session scope omits them from the advertised schema while the code
+    // still accepts them (prepareComputerArguments trims the selectors;
+    // readGatewayCallOptions and target resolution read the rest).
+    "target",
+    "node",
+    "environmentId",
+    "gatewayUrl",
+    "gatewayToken",
+    "timeoutMs",
+  ]);
   let capabilityNotice: string | undefined;
   let grantedWindow: { ref: string; key: string } | undefined;
   let activeSubject: GameWindowSubject | undefined;
@@ -411,6 +476,19 @@ export function createComputerTool(options?: {
       serialize(async () => {
         signal?.throwIfAborted();
         const params = prepareComputerArguments(args) as Record<string, unknown>;
+        if (isRecord(params)) {
+          const unknownMessage = unknownParameterMessage(params, declaredParameterNames);
+          if (unknownMessage) {
+            return markToolExecutionRefused(
+              jsonResult({
+                status: "refused",
+                code: "UNKNOWN_PARAMETER",
+                message: unknownMessage,
+              }),
+              { kind: "gated", reason: "unknown_parameter" },
+            );
+          }
+        }
         const action = readToolStringParam(params, "action", {
           required: true,
         }) as ComputerToolAction;

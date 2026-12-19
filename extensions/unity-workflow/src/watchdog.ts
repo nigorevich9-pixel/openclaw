@@ -4,6 +4,7 @@ import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { terminalDeveloper } from "./developer-recovery.js";
 import { loadState, readIndex, saveState, workflowDir } from "./io.js";
 import type { WorkflowState } from "./logic.js";
+import { productPaused } from "./product-pause.js";
 import { nested, stringValue, wake } from "./support.js";
 
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
@@ -101,6 +102,10 @@ export function registerWatchdog(api: Api): void {
               return;
             }
             try {
+              if (await productPaused(project)) {
+                notified.delete(project);
+                continue;
+              }
               const state = await loadState(project);
               const signature = watchdogSignal(state, ctx.scheduler.now());
               if (!signature) {

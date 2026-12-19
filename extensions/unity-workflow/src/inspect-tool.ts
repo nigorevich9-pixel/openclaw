@@ -12,6 +12,7 @@ import {
   type AdvanceFacts,
   type WorkflowState,
 } from "./logic.js";
+import { productPaused } from "./product-pause.js";
 import { canPersist, jsonResult, publicState, stringValue, underProjects } from "./support.js";
 
 function inspectCompatibility(state: WorkflowState, facts: AdvanceFacts, gitRead: boolean) {
@@ -64,12 +65,13 @@ export function inspectTool() {
     }),
     execute: async (_id: string, params: Record<string, unknown>) => {
       const projectPath = path.resolve(stringValue(params.projectPath) ?? "");
+      const paused = await productPaused(projectPath);
       if (!(await canPersist(projectPath))) {
         if (!underProjects(projectPath)) {
           return jsonResult({ ok: false, reason: "Unknown Unity project" });
         }
         const pending = await loadState(projectPath);
-        if (pending.recoveryPending && !pending.recoveryReviewed) {
+        if (!paused && pending.recoveryPending && !pending.recoveryReviewed) {
           Object.assign(pending, reviewDeveloperRecovery(pending));
           await saveState(pending);
         }
@@ -83,7 +85,9 @@ export function inspectTool() {
             rebuildRequired: null,
             reason: "PROJECT_NOT_READY",
           },
-          next: workflowNextInstruction(pending),
+          next: paused
+            ? "PRODUCT_PAUSED_BY_OWNER: read-only inspection."
+            : workflowNextInstruction(pending),
         });
       }
       const state = await loadState(projectPath);
@@ -104,7 +108,7 @@ export function inspectTool() {
         status.code === 0 && diff.code === 0,
       );
       // A previously registered build is not available for QA if its artifacts are gone.
-      if (state.buildVerified && (!buildExists || !dataExists)) {
+      if (!paused && state.buildVerified && (!buildExists || !dataExists)) {
         state.buildVerified = false;
         state.qaVerified = false;
         state.qaFrame = undefined;
@@ -125,7 +129,7 @@ export function inspectTool() {
         !diff.code
           ? `No verified build exists. Git status: ${status.stdout.slice(0, 1500)}. Reassign Developer to inspect the existing scene/source, fix ${state.lastError ?? "missing verified build"}, and register a fresh build without recreating the project.`
           : undefined);
-      if (note && !status.code && !diff.code && state.stage !== "BLOCKED") {
+      if (!paused && note && !status.code && !diff.code && state.stage !== "BLOCKED") {
         Object.assign(state, reviewDeveloperRecovery(state));
         await mkdir(path.dirname(progressPath), { recursive: true });
         await appendFile(
@@ -137,7 +141,9 @@ export function inspectTool() {
       }
       return jsonResult({
         ok: status.code === 0 && diff.code === 0,
-        recoveryRecorded: Boolean(note && !status.code && !diff.code && state.stage !== "BLOCKED"),
+        recoveryRecorded: Boolean(
+          !paused && note && !status.code && !diff.code && state.stage !== "BLOCKED",
+        ),
         projectPath,
         head: facts.headSha,
         buildCompatibility,
@@ -148,8 +154,9 @@ export function inspectTool() {
         buildExists,
         dataExists,
         progress: progress.slice(-5000),
-        next:
-          workflowNextAction(state) === "SPAWN_QA" && !buildCompatibility.eligibleForQA
+        next: paused
+          ? "PRODUCT_PAUSED_BY_OWNER: read-only inspection."
+          : workflowNextAction(state) === "SPAWN_QA" && !buildCompatibility.eligibleForQA
             ? `Do not start QA. Inspect buildCompatibility (${buildCompatibility.reason}) and report the blocker if unresolved.`
             : workflowNextInstruction(state),
       });

@@ -12,6 +12,7 @@ import {
   workflowNextInstruction,
   type WorkflowState,
 } from "./logic.js";
+import { productPaused } from "./product-pause.js";
 
 const PROJECTS_ROOT = path.resolve("D:\\Projects");
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
@@ -53,6 +54,8 @@ export async function wake(
     return false;
   }
   try {
+    const project = await projectForSession(sessionKey);
+    if (project && (await productPaused(project))) return false;
     // Internal continuation of an existing authorized session, not a new automation.
     // Steering can reach a running Manager without waiting for the child to finish.
     const steered = await api.session.workflow.steerActiveRun({ sessionKey, text: message });

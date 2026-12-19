@@ -1,11 +1,11 @@
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { registerGameWindowSubjectResolver } from "openclaw/plugin-sdk/computer-use";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { prepareBuildTool } from "./src/build-preflight.js";
 import { buildWindowsTool } from "./src/build-windows.js";
 import { prepareDesktopExec } from "./src/desktop-win.js";
-import { isUnityReadinessProbe, nodeShellProblem, unityWaitExhaustedNote } from "./src/desktop.js";
+import { isUnityReadinessProbe, nodeShellProblem } from "./src/desktop.js";
 import {
   developerRecoveryContext,
   reconcileChildList,
@@ -51,6 +51,8 @@ import {
 import { managerBlockReason } from "./src/manager-policy.js";
 import { observerPlanTool } from "./src/observer-plan.js";
 import { findRegisteredPlayerWindow } from "./src/player-window.js";
+import { isPaused, pauseAdmission, pausedProducts, productPaused } from "./src/product-pause.js";
+import { registerWorkflowPrompt } from "./src/prompt-context.js";
 import { recoverTool } from "./src/recover-tool.js";
 import { studioPlatformTool } from "./src/studio-platform-tool.js";
 import {
@@ -62,10 +64,8 @@ import {
   prepareSpawnTask,
   resolveProject,
   criteriaProductRoot,
-  requestedUnityRoot,
   shellCommand,
   spawnOf,
-  stateSummary,
   stringValue,
   textOf,
   wake,
@@ -167,6 +167,7 @@ export default definePluginEntry({
       if (!project) {
         return;
       }
+      if (await productPaused(project)) return;
       const state = await loadState(project);
       if (ctx.agentId === "developer") {
         if (state.developerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
@@ -197,6 +198,10 @@ export default definePluginEntry({
       }
       const project = await projectForSession(ctx.sessionKey);
       if (!project) {
+        return;
+      }
+      if (await productPaused(project)) {
+        silentWake.delete(project);
         return;
       }
       const state = await loadState(project);
@@ -239,39 +244,7 @@ export default definePluginEntry({
     });
 
     const boundSessions = new Set<string>();
-    api.on("before_prompt_build", async (event, ctx) => {
-      let projectPath = await projectForSession(ctx.sessionKey);
-      if (!projectPath && ctx.agentId === "main" && ctx.sessionKey) {
-        projectPath = requestedUnityRoot(event);
-        if (projectPath) {
-          await bindSession(ctx.sessionKey, projectPath, "manager");
-          await mkdir(workflowDir(projectPath), { recursive: true });
-        }
-      }
-      if (projectPath && ctx.sessionKey) boundSessions.add(ctx.sessionKey);
-      const state = projectPath ? await loadState(projectPath) : undefined;
-      const note = unityWaitExhaustedNote(
-        `${event.prompt ?? ""}\n${event.currentUserMessage ?? ""}`,
-      );
-      const progress = projectPath
-        ? await readFile(path.join(workflowDir(projectPath), "TASK_PROGRESS.md"), "utf8").catch(
-            () => "",
-          )
-        : "";
-      return {
-        prependContext: [
-          projectPath && ctx.agentId === "main"
-            ? `Workflow documentation: ${workflowDir(projectPath)}. Manager: write acceptance criteria there and spawn Developer even if the product does not exist. Only Developer may create, edit and build the product. TASK_PROGRESS.md is current notes only; machine state overrides all history.`
-            : "",
-          stateSummary(state, ctx.agentId === "main"),
-          state?.lastError ? knowledgeAdvice(state.lastError) : "",
-          note,
-          progress.slice(-5000),
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-      };
-    });
+    registerWorkflowPrompt(api, boundSessions);
 
     const countedCalls = new Set<string>();
     api.on("tool_result_persist", (event, ctx) => {
@@ -320,6 +293,27 @@ export default definePluginEntry({
     api.on("before_tool_call", async (event, ctx) => {
       try {
         let assigned = await projectForSession(ctx.sessionKey);
+        const command = commandOf(event.toolName, event.params);
+        const candidate = await resolveProject(
+          event.toolName,
+          event.params,
+          command,
+          ctx.sessionKey,
+        );
+        try {
+          const paused = await pausedProducts();
+          const reason = await pauseAdmission({
+            tool: event.toolName,
+            params: event.params,
+            projects: [assigned, candidate, criteriaProductRoot(event.toolName, event.params)],
+            paused,
+            lookup: projectForSession,
+          });
+          if (reason) return { block: true, blockReason: reason };
+          if (isPaused(assigned, paused) || isPaused(candidate, paused)) return;
+        } catch (error) {
+          return { block: true, blockReason: `Cannot verify product pause: ${String(error)}` };
+        }
         if (ctx.agentId === "main") {
           if (!assigned && ctx.sessionKey) {
             assigned = criteriaProductRoot(event.toolName, event.params);
@@ -338,7 +332,6 @@ export default definePluginEntry({
               ));
           if (reason) return { block: true, blockReason: reason };
         }
-        const command = commandOf(event.toolName, event.params);
         const shell = shellCommand(event.toolName, event.params);
         if (shell) {
           const immediate =
@@ -351,7 +344,7 @@ export default definePluginEntry({
             return { block: true, blockReason: immediate };
           }
         }
-        const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
+        const located = candidate ?? assigned;
         if (
           assigned &&
           located &&
@@ -587,7 +580,11 @@ export default definePluginEntry({
       const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
       const projectPath =
         located && (await canPersist(located)) ? located : await projectForSession(ctx.sessionKey);
-      if (!projectPath || event.toolName === "workflow_advance") {
+      if (
+        !projectPath ||
+        event.toolName === "workflow_advance" ||
+        (await productPaused(projectPath))
+      ) {
         return;
       }
       if (

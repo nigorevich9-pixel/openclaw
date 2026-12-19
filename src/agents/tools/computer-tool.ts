@@ -279,7 +279,11 @@ export function createComputerTool(options?: {
       kind: "gated",
       reason: code,
     });
-  const prepareGrantedCall = async (params: Record<string, unknown>, action: string) => {
+  const prepareGrantedCall = async (
+    params: Record<string, unknown>,
+    action: string,
+    receivedCallKeys: readonly string[],
+  ) => {
     if (!gameWindow) {
       return undefined;
     }
@@ -330,9 +334,17 @@ export function createComputerTool(options?: {
     }
     const windowRef = readToolStringParam(params, "windowRef");
     if (!grantedWindow || windowRef !== grantedWindow.ref) {
+      // Echo the expected and received parameter keys so a wrong or confabulated
+      // parameter name self-corrects in one round instead of burning retries
+      // (ticket 6e7581271d72e573). receivedCallKeys reflects the model's original
+      // call, before this grant path injects target/node.
+      const receivedKeys = [...receivedCallKeys].sort();
+      const expectation = grantedWindow?.ref
+        ? `Expected the windowRef returned by list_windows; received call keys: ${receivedKeys.join(", ") || "(none)"}.`
+        : `No registered window bound yet; call list_windows first; received call keys: ${receivedKeys.join(", ") || "(none)"}.`;
       return refuseGameWindow(
         "QA_GAME_WINDOW_MISMATCH",
-        "list_windows first and use only the windowRef it returned for the registered build.",
+        `list_windows first and use only the windowRef it returned for the registered build. ${expectation}`,
       );
     }
     return undefined;
@@ -492,7 +504,11 @@ export function createComputerTool(options?: {
         const action = readToolStringParam(params, "action", {
           required: true,
         }) as ComputerToolAction;
-        const grantedRefusal = await prepareGrantedCall(params, action);
+        const grantedRefusal = await prepareGrantedCall(
+          params,
+          action,
+          isRecord(args) ? Object.keys(args) : [],
+        );
         if (grantedRefusal) {
           return grantedRefusal;
         }

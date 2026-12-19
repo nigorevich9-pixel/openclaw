@@ -1,5 +1,5 @@
 // Ticket 6e7581271d72e573 (computer-tool-input-diagnostics): fail-fast schema
-// strictness. QA runs 152d80bc and 81afc47e emitted
+// strictness + mismatch diagnostics. QA runs 152d80bc and 81afc47e emitted
 // confabulated parameter names (windowRefLocal, observationIdLocal, nodeLocal,
 // targetLocal, durationSeconds, deliveryModeValue, and `key` instead of the
 // declared `text`); harness schema validation silently dropped the unknown
@@ -162,5 +162,41 @@ describe("6e7581271d72e573 strictness: confabulated parameter names fail fast", 
       keys: "w",
       durationMs: 800,
     });
+  });
+});
+
+describe("6e7581271d72e573 diagnostics: mismatch echoes expected and received keys", () => {
+  it("explains the expected windowRef and echoes received keys when windowRef is missing", async () => {
+    const tool = await boundTool();
+    const result = await tool.execute("hold2", { action: "hold_key", text: "w", duration: 0.8 });
+    expect(detailsOf(result).code).toBe("QA_GAME_WINDOW_MISMATCH");
+    const message = String(detailsOf(result).message ?? "");
+    expect(message).toContain("Expected the windowRef returned by list_windows");
+    expect(message).toContain("received call keys: action, duration, text");
+  });
+
+  it("echoes received keys for a wrong plain windowRef value", async () => {
+    const tool = await boundTool();
+    const result = await tool.execute("hold3", {
+      action: "hold_key",
+      windowRef: "cua:v2:window:stale",
+      text: "w",
+      duration: 0.8,
+    });
+    expect(detailsOf(result).code).toBe("QA_GAME_WINDOW_MISMATCH");
+    const message = String(detailsOf(result).message ?? "");
+    expect(message).toContain("Expected the windowRef returned by list_windows");
+    expect(message).toContain("received call keys: action, duration, text, windowRef");
+  });
+
+  it("explains the unbound-window state before list_windows", async () => {
+    resetComputerToolMocks();
+    registerGameWindowSubjectResolver(async () => subject);
+    const tool = createComputerTool({ gameWindow: grant });
+    const result = await tool.execute("hold4", { action: "hold_key", windowRef, text: "w" });
+    expect(detailsOf(result).code).toBe("QA_GAME_WINDOW_MISMATCH");
+    const message = String(detailsOf(result).message ?? "");
+    expect(message).toContain("No registered window bound yet");
+    expect(message).toContain("received call keys: action, text, windowRef");
   });
 });

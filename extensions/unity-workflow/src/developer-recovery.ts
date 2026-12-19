@@ -54,6 +54,9 @@ export function startDeveloperRun(state: WorkflowState, runId: string, now: numb
 }
 
 export function terminalQa(state: WorkflowState): WorkflowState {
+  if (state.qaDiagnostic) {
+    return { ...state, qaSessionKey: undefined, qaRunId: undefined, qaDiagnostic: undefined };
+  }
   const count = state.qaVerified || state.qaFailed ? 0 : (state.qaInfrastructureFailures ?? 0) + 1;
   return {
     ...state,

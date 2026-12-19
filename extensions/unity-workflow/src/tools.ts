@@ -119,6 +119,12 @@ export function workflowAdvanceTool(
       }
       const state = await loadState(projectPath);
       const isQa = stage === "QA_PASSED";
+      if (state.qaDiagnostic && ctx.sessionKey === state.qaSessionKey) {
+        return jsonResult({
+          ok: false,
+          reason: "Diagnostic QA cannot record a product stage or verdict.",
+        });
+      }
       const owner = isQa ? "qa" : "developer";
       const assigned = isQa ? state.qaSessionKey : state.developerSessionKey;
       if (ctx.agentId !== owner || !ctx.sessionKey || ctx.sessionKey !== assigned) {

@@ -202,10 +202,11 @@ export async function resolveProject(
 export function spawnOf(
   toolName: string,
   params: Record<string, unknown>,
-): { agentId?: string; task?: string } | undefined {
+): { agentId?: string; task?: string; label?: string } | undefined {
   if (toolName === "sessions_spawn") {
     return {
       agentId: stringValue(params.agentId),
+      label: stringValue(params.label),
       task: stringValue(params.message) ?? stringValue(params.task),
     };
   }
@@ -219,6 +220,7 @@ export function spawnOf(
   const args = recordValue(params.args) ?? recordValue(params.arguments) ?? {};
   return {
     agentId: stringValue(args.agentId),
+    label: stringValue(args.label),
     task: stringValue(args.message) ?? stringValue(args.task),
   };
 }

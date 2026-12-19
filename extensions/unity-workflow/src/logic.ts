@@ -59,6 +59,7 @@ export type WorkflowState = {
   lastEditorFrame?: string;
   editorViewport?: string;
   qaRunId?: string;
+  qaDiagnostic?: boolean;
   qaInfrastructureFailures?: number;
   qaRejectionCode?: string;
   qaRejectionCount?: number;

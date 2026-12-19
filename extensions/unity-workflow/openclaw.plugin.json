@@ -15,7 +15,8 @@
       "unity_kb_search",
       "observer_plan",
       "workflow_inspect",
-      "workflow_recover"
+      "workflow_recover",
+      "studio_platform"
     ]
   },
   "toolMetadata": {

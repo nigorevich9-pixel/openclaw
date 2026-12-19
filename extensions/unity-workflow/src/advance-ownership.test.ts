@@ -88,6 +88,14 @@ test("only the assigned session can submit its own workflow stages", async (t) =
     exeSha256: "abc",
     editorViewport: "1280x720",
   };
+  const diagnostic = { ...verified, qaDiagnostic: true };
+  await saveState(diagnostic);
+  for (const stage of ["QA_PASSED", "QA_FAILED"]) {
+    const rejected = await run("qa", initial.qaSessionKey, stage);
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.reason, /Diagnostic QA/);
+  }
+  assert.deepEqual(await loadState(projectPath), diagnostic);
   await saveState(verified);
   await writeFile(
     png + ".capture.json",

@@ -118,6 +118,11 @@ export default definePluginEntry({
       if (event.agentId === "qa") {
         const state = await loadState(projectPath);
         state.qaRunId = event.runId;
+        state.qaDiagnostic =
+          event.label === "studio-capability-qa" &&
+          ctx.requesterSessionKey === state.managerSessionKey
+            ? true
+            : undefined;
         await saveState(state);
       }
       if (event.agentId === "developer") {
@@ -400,6 +405,18 @@ export default definePluginEntry({
             stateForSpawn.managerSessionKey = ctx.sessionKey;
             await saveState(stateForSpawn);
           }
+          if (
+            spawn.label === "studio-capability-qa" &&
+            (spawn.agentId !== "qa" ||
+              !stateForSpawn?.managerSessionKey ||
+              ctx.agentId !== "main" ||
+              ctx.sessionKey !== stateForSpawn.managerSessionKey)
+          ) {
+            return {
+              block: true,
+              blockReason: "Diagnostic QA requires the exact assigned product Manager.",
+            };
+          }
           // Reconcile persisted status as well as hooks; this also repairs bindings
           // left over after a Gateway restart or a lost terminal event.
           for (const role of ["developer", "qa"] as const) {
@@ -501,6 +518,9 @@ export default definePluginEntry({
               spawn.task,
               [
                 context,
+                spawn.label === "studio-capability-qa"
+                  ? "DIAGNOSTIC ONLY: report capability evidence to Manager; do not call workflow_advance or record a product verdict. Existing grant and build restrictions apply."
+                  : "",
                 spawn.agentId === "qa" && stateForSpawn?.lastEditorFrame
                   ? `Reference Game View for this build: ${path.resolve(spawnProject, stateForSpawn.lastEditorFrame)} (native size: ${stateForSpawn.editorViewport ?? "read PNG dimensions"}).`
                   : "",
@@ -513,7 +533,7 @@ export default definePluginEntry({
                   : "",
                 spawn.agentId === "developer"
                   ? "Use the acceptance viewport (default 1280x720). Set a fixed Game View and matching standalone PlayerSettings window size before building. Check the actual Game View pixel dimensions, save an unscaled PNG. For a returned visual defect, also launch the rebuilt EXE at that viewport and check the reported region before handing it to independent QA. At each visual check record workflow_advance EDITOR_VERIFIED with scenePath and screenshotPath. For an incomplete frame send passed=false and defect immediately. On success describe every visible criterion in visualEvidence."
-                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Use its repo launcher with -ReferenceFrame set to the absolute verified Game View PNG when available. After a successful verdict stop your player and run the documented project-specific Editor cleanup. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. For interactive criteria the owner game-window grant allows computer list_windows, bring_to_front, get_window_state, left_click, right_click, left_click_drag, type, and key on the registered player window only. right_click and left_click_drag do not hold a button. hold_key, left_mouse_down, and left_mouse_up return COMPUTER_UNSUPPORTED_ACTION and are BLOCKED, not a product defect. Launch before checking focus. Focus that windowRef and inspect a fresh observation before input. Never close unrelated windows. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
+                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Use its repo launcher with -ReferenceFrame set to the absolute verified Game View PNG when available. After a successful verdict stop your player and run the documented project-specific Editor cleanup. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. For interactive criteria the owner game-window grant allows computer list_windows, bring_to_front, get_window_state, left_click, right_click, left_click_drag, type, and key on the registered player window only. right_click and left_click_drag do not hold a button. Check the current node capability and owner grant before using sustained input. Unsupported or denied input is BLOCKED, not a product defect. Launch before checking focus. Focus that windowRef and inspect a fresh observation before input. Never close unrelated windows. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
                 "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
                 spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
                 spawn.agentId === "developer"

@@ -162,3 +162,19 @@ test("five identical QA frame rejections block without discarding build", () => 
   assert.equal(state.buildVerified, true);
   assert.equal(state.qaFailed, false);
 });
+
+test("diagnostic QA does not spend the product QA budget or change its stage", () => {
+  const prior = {
+    ...emptyState("game"),
+    stage: "BUILD_VERIFIED" as const,
+    qaDiagnostic: true,
+    qaSessionKey: "qa",
+    qaRunId: "diagnostic",
+    qaInfrastructureFailures: 4,
+  };
+  const ended = terminalQa(prior);
+  assert.equal(ended.stage, prior.stage);
+  assert.equal(ended.qaInfrastructureFailures, 4);
+  assert.equal(ended.qaSessionKey, undefined);
+  assert.equal(ended.qaDiagnostic, undefined);
+});

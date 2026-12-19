@@ -303,23 +303,51 @@ export async function holdKeys(options: HoldKeysOptions): Promise<HoldKeysResult
 /**
  * Windows in-process backend over user32 (koffi FFI). Loaded lazily and only
  * on win32; there is no standalone executable or PATH-resolved entry point.
+ *
+ * koffi type names live in a process-global registry, and the node runtime is
+ * long-lived across tool calls: registering on every factory call made the
+ * second hold_key in one process fail with "Duplicate type name 'KEYBDINPUT'"
+ * before any input was dispatched. The backend is therefore cached per process
+ * (types registered exactly once), and the type names carry an
+ * OPENCLAW_CUA_ prefix so unrelated koffi consumers in the same process
+ * cannot collide with them either.
  */
+let windowsKeyHoldBackendPromise: Promise<HoldKeyBackend> | undefined;
+// True once koffi type registration has started in this process. A failed
+// init after that point may have left types in the process-global koffi
+// registry, so dropping the cache would let a retry collide with "Duplicate
+// type name" and mask the root error; the rejected promise is kept instead so
+// every later call reports the same root cause. Only a failure before the
+// first registration (koffi import/load) is safe to retry.
+let windowsKeyHoldRegistrationStarted = false;
+
 export async function createWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
   if (process.platform !== "win32") {
     throw new Error("COMPUTER_UNSUPPORTED_ACTION: hold_key is Windows-only");
   }
+  windowsKeyHoldBackendPromise ??= initWindowsKeyHoldBackend().catch((error: unknown) => {
+    if (!windowsKeyHoldRegistrationStarted) {
+      windowsKeyHoldBackendPromise = undefined;
+    }
+    throw error;
+  });
+  return windowsKeyHoldBackendPromise;
+}
+
+async function initWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
   const module = await import("koffi");
   const koffi = module.default ?? module;
   const user32 = koffi.load("user32.dll");
 
-  const KEYBDINPUT = koffi.struct("KEYBDINPUT", {
+  windowsKeyHoldRegistrationStarted = true;
+  const KEYBDINPUT = koffi.struct("OPENCLAW_CUA_KEYBDINPUT", {
     wVk: "uint16",
     wScan: "uint16",
     dwFlags: "uint32",
     time: "uint32",
     dwExtraInfo: "void*",
   });
-  const MOUSEINPUT = koffi.struct("MOUSEINPUT", {
+  const MOUSEINPUT = koffi.struct("OPENCLAW_CUA_MOUSEINPUT", {
     dx: "int32",
     dy: "int32",
     mouseData: "uint32",
@@ -327,8 +355,8 @@ export async function createWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
     time: "uint32",
     dwExtraInfo: "void*",
   });
-  const INPUT_UNION = koffi.union("INPUT_UNION", { ki: KEYBDINPUT, mi: MOUSEINPUT });
-  const INPUT = koffi.struct("INPUT", { type: "uint32", data: INPUT_UNION });
+  const INPUT_UNION = koffi.union("OPENCLAW_CUA_INPUT_UNION", { ki: KEYBDINPUT, mi: MOUSEINPUT });
+  const INPUT = koffi.struct("OPENCLAW_CUA_INPUT", { type: "uint32", data: INPUT_UNION });
   const inputSize = koffi.sizeof(INPUT);
 
   const GetForegroundWindow = user32.func("GetForegroundWindow", "void*", []);
@@ -340,10 +368,15 @@ export async function createWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
     koffi.pointer("uint32"),
   ]);
   const MapVirtualKeyW = user32.func("MapVirtualKeyW", "uint32", ["uint32", "uint32"]);
-  const EnumWindows = user32.func("EnumWindows", "bool", [
-    koffi.proto("bool", ["void*", "void*"]),
-    "void*",
-  ]);
+  // Callback type for EnumWindows. Two koffi rules apply (node_modules/koffi/
+  // doc/callbacks.md): the proto must carry a unique OPENCLAW_CUA_ name (the
+  // type registry is process-global), and a raw proto CANNOT be used as a
+  // func parameter - koffi requires a POINTER to the callback type (otherwise
+  // "Type X cannot be used as a parameter", for anonymous or named protos).
+  // __stdcall is the documented Windows API convention for such callbacks.
+  const ENUM_PROC = koffi.proto("__stdcall", "OPENCLAW_CUA_ENUM_PROC", "bool", ["void*", "void*"]);
+  const ENUM_PROC_PTR = koffi.pointer("OPENCLAW_CUA_ENUM_PROC_PTR", ENUM_PROC);
+  const EnumWindows = user32.func("EnumWindows", "bool", [ENUM_PROC_PTR, "void*"]);
 
   const pidOf = (hwnd: bigint): number => {
     const out = Buffer.alloc(4);
@@ -383,16 +416,13 @@ export async function createWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
         }
       }
       const matches: bigint[] = [];
-      const callback = koffi.register(
-        (hwnd: unknown) => {
-          const handle = BigInt(hwnd as number);
-          if (IsWindowVisible(handle) && pidOf(handle) === pid) {
-            matches.push(handle);
-          }
-          return true;
-        },
-        koffi.proto("bool", ["void*", "void*"]),
-      );
+      const callback = koffi.register((hwnd: unknown) => {
+        const handle = BigInt(hwnd as number);
+        if (IsWindowVisible(handle) && pidOf(handle) === pid) {
+          matches.push(handle);
+        }
+        return true;
+      }, ENUM_PROC_PTR);
       try {
         EnumWindows(callback, 0);
       } finally {

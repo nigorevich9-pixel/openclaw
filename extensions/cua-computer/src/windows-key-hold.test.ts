@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parseHoldKeys } from "./actions.js";
 import {
   HOLD_KEY_MAX_DURATION_MS,
+  createWindowsKeyHoldBackend,
   holdKeys,
   vkForHoldKeyName,
   type HoldAuditEntry,
@@ -52,6 +53,37 @@ function auditCollector() {
   const entries: HoldAuditEntry[] = [];
   return { entries, audit: (entry: HoldAuditEntry) => void entries.push(entry) };
 }
+
+describe("createWindowsKeyHoldBackend koffi registration", () => {
+  // Regression for the runtime defect found on the QA node (QA run 374fa114):
+  // koffi type names live in a process-global registry, so re-registering
+  // KEYBDINPUT on every factory call made the second hold_key in one long-lived
+  // runtime process fail with "Duplicate type name 'KEYBDINPUT'" before any
+  // input was dispatched. The factory must register once per process and hand
+  // out the same backend on repeated calls.
+  it("does not re-register koffi types on repeated factory calls", async () => {
+    if (process.platform !== "win32") {
+      await expect(createWindowsKeyHoldBackend()).rejects.toThrow(/Windows-only/);
+      return;
+    }
+    const first = await createWindowsKeyHoldBackend();
+    const second = await createWindowsKeyHoldBackend();
+    expect(second).toBe(first);
+  });
+
+  it("hands out a backend whose key surface is functional after repeated calls", async () => {
+    if (process.platform !== "win32") {
+      return;
+    }
+    await createWindowsKeyHoldBackend();
+    const again = await createWindowsKeyHoldBackend();
+    expect(typeof again.foregroundHwnd).toBe("function");
+    expect(typeof again.keyDown).toBe("function");
+    expect(typeof again.keyUp).toBe("function");
+    // foregroundHwnd must be callable (user32 resolved) without throwing.
+    expect(() => again.foregroundHwnd()).not.toThrow();
+  });
+});
 
 describe("parseHoldKeys", () => {
   it("parses simultaneous keys and modifier chords", () => {

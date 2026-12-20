@@ -15,6 +15,24 @@ const inherited = ["computer", "nodes", "gateway", "exec"];
 const qaSession = "agent:qa:subagent:run";
 const developerSession = "agent:developer:subagent:run";
 
+// The real spawn envelope shape: a non-owner requester with a restrictive profile
+// captures its permitted surface (never the owner-only computer) as an allowlist and
+// its owner-only deny as a denylist. The granted child must see computer anyway.
+const restrictiveInheritedAllow = [
+  "ls",
+  "read",
+  "edit",
+  "write",
+  "apply_patch",
+  "exec",
+  "process",
+  "view_image",
+  "tool_search",
+  "tool_describe",
+  "dispatch_action",
+];
+const restrictiveInheritedDeny = ["nodes", "gateway", "computer", "automations"];
+
 function config(grantQa = true, denyComputer = false): OpenClawConfig {
   return {
     agents: {
@@ -55,6 +73,40 @@ function visible(agentId: "qa" | "developer", cfg = config(), sessionKey = qaSes
   return projectConversationToolNames({
     capabilityProfile: profile(agentId, key, cfg),
     toolNames: ["computer", "nodes", "gateway", "read"],
+    warn: () => undefined,
+  });
+}
+
+function restrictiveEnvelopeProfile(
+  agentId: "qa" | "developer",
+  sessionKey: string,
+  cfg = config(),
+) {
+  return resolveConversationCapabilityProfile({
+    config: cfg,
+    agentId,
+    sessionKey,
+    senderIsOwner: false,
+    preparedSessionCapabilityStore: {
+      [sessionKey]: {
+        sessionId: `${agentId}-session`,
+        spawnedBy: "agent:product-director:main",
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolAllow: restrictiveInheritedAllow,
+        inheritedToolDeny: restrictiveInheritedDeny,
+      },
+    },
+  });
+}
+
+function visibleNames(
+  capabilityProfile: ReturnType<typeof restrictiveEnvelopeProfile>,
+  toolNames: string[],
+) {
+  return projectConversationToolNames({
+    capabilityProfile,
+    toolNames,
     warn: () => undefined,
   });
 }
@@ -165,6 +217,63 @@ describe("game window computer grant", () => {
     expect(
       admitGameWindowInheritedPolicy(undefined, "qa", sessionKey, { deny: ["computer"] })?.deny,
     ).toEqual(["computer"]);
+  });
+
+  it("admits computer through a restrictive inherited allowlist captured from a non-owner requester", () => {
+    expect(
+      visibleNames(restrictiveEnvelopeProfile("qa", qaSession), ["computer", "read", "nodes"]),
+    ).toEqual(["computer", "read"]);
+  });
+
+  it("keeps computer denied for a non-granted child inheriting the same restrictive envelope", () => {
+    expect(
+      visibleNames(restrictiveEnvelopeProfile("developer", developerSession), [
+        "computer",
+        "read",
+        "nodes",
+      ]),
+    ).toEqual(["read"]);
+  });
+
+  it("keeps an explicit agent computer deny on the granted child despite the inherited envelope", () => {
+    expect(
+      visibleNames(restrictiveEnvelopeProfile("qa", qaSession, config(true, true)), [
+        "computer",
+        "read",
+      ]),
+    ).toEqual(["read"]);
+  });
+
+  it("admits computer into a restrictive inherited allowlist for the granted session only", () => {
+    const cfg = config();
+    const admitted = admitGameWindowInheritedPolicy(cfg, "qa", qaSession, {
+      allow: restrictiveInheritedAllow,
+      deny: restrictiveInheritedDeny,
+    });
+    expect(admitted?.allow).toContain("computer");
+    expect(admitted?.deny).not.toContain("computer");
+    const developer = admitGameWindowInheritedPolicy(cfg, "developer", developerSession, {
+      allow: restrictiveInheritedAllow,
+      deny: restrictiveInheritedDeny,
+    });
+    expect(developer?.allow).toEqual(restrictiveInheritedAllow);
+    expect(developer?.deny).toContain("computer");
+  });
+
+  it("does not append computer to a wildcard inherited allowlist", () => {
+    const admitted = admitGameWindowInheritedPolicy(config(), "qa", qaSession, {
+      allow: ["*"],
+      deny: restrictiveInheritedDeny,
+    });
+    expect(admitted?.allow).toEqual(["*"]);
+    expect(admitted?.deny).not.toContain("computer");
+  });
+
+  it("keeps computer in the spawn-copied deny for descendants of a restrictive-envelope child", () => {
+    const qa = restrictiveEnvelopeProfile("qa", qaSession);
+    expect(qa.policy.inheritedToolPolicy?.deny).not.toContain("computer");
+    expect(qa.policy.inheritedToolPolicy?.allow).toContain("computer");
+    expect(qa.policy.inheritedToolPolicyForSpawn?.deny).toContain("computer");
   });
 
   it("skips the owner-sender check for computer on a granted turn and keeps it for other tools", () => {

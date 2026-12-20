@@ -58,9 +58,7 @@ export function admitGameWindowInheritedPolicy(
 }
 
 /** Mirror the granted tool into a restrictive inherited allowlist; a wildcard already covers it. */
-function admitComputerIntoRestrictiveAllow(
-  allow: readonly string[] | undefined,
-): readonly string[] | undefined {
+function admitComputerIntoRestrictiveAllow(allow: string[] | undefined): string[] | undefined {
   if (!allow?.length) {
     return allow;
   }

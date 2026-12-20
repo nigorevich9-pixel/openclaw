@@ -47,7 +47,9 @@ function fakeTicketsModule(overrides: {
       overrides.proposeTicket ??
       ((store: { tickets: Array<Record<string, unknown>> }, id: string, proposal: string) => {
         const ticket = store.tickets.find((row) => row.id === id);
-        if (!ticket || ticket.status !== "open") throw new Error("Ticket is not open");
+        if (!ticket || ticket.status !== "open") {
+          throw new Error("Ticket is not open");
+        }
         ticket.proposal = proposal;
         return ticket;
       }),
@@ -60,7 +62,9 @@ function fakeTicketsModule(overrides: {
         evidence: string,
       ) => {
         const ticket = store.tickets.find((row) => row.id === id);
-        if (!ticket) throw new Error("Unknown ticket");
+        if (!ticket) {
+          throw new Error("Unknown ticket");
+        }
         ticket.status = "ready";
         ticket.evidence = evidence;
         return ticket;
@@ -88,10 +92,14 @@ describe("studio platform tool", () => {
       evidence: "measured",
     });
     const queued = await observer?.execute("2", { action: "director_next" });
-    expect(confirmed?.details).toMatchObject({ ok: false });
-    expect(String((confirmed?.details as { reason?: string }).reason)).toMatch(/independent/);
-    expect(queued?.details).toMatchObject({ ok: false });
-    expect(String((queued?.details as { reason?: string }).reason)).toMatch(/does not queue/);
+    expect(confirmed?.details).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/independent/),
+    });
+    expect(queued?.details).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/does not queue/),
+    });
   });
 
   it("pins the explicit canonical store directory", () => {
@@ -129,7 +137,9 @@ describe("studio platform tool", () => {
       );
       const listed = await tool?.execute("1", { action: "tickets_list" });
       expect(listed?.details).toMatchObject({ ok: true });
-      expect((listed?.details as { tickets?: unknown[] }).tickets).toHaveLength(2);
+      expect(listed?.details).toHaveProperty("tickets");
+      const details = listed?.details as { tickets?: unknown[] } | undefined;
+      expect(details?.tickets).toHaveLength(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -160,10 +170,10 @@ describe("studio platform tool", () => {
         id: "t1",
         evidence: "x",
       });
-      expect(confirmed?.details).toMatchObject({ ok: false });
-      expect(String((confirmed?.details as { reason?: string }).reason)).toMatch(
-        /empty ticket view/i,
-      );
+      expect(confirmed?.details).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/empty ticket view/i),
+      });
       // The canonical file must be untouched.
       const persisted = JSON.parse(readFileSync(file, "utf8")) as { tickets: unknown[] };
       expect(persisted.tickets).toHaveLength(2);
@@ -192,10 +202,10 @@ describe("studio platform tool", () => {
         id: "t1",
         proposal: "fix",
       });
-      expect(proposed?.details).toMatchObject({ ok: false });
-      expect(String((proposed?.details as { reason?: string }).reason)).toMatch(
-        /empty ticket view/i,
-      );
+      expect(proposed?.details).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/empty ticket view/i),
+      });
       const persisted = JSON.parse(readFileSync(file, "utf8")) as { tickets: unknown[] };
       expect(persisted.tickets).toHaveLength(1);
     } finally {
@@ -273,13 +283,15 @@ describe("studio platform tool", () => {
       );
       const diag = await tool?.execute("1", { action: "tickets_diag" });
       expect(diag?.details).toMatchObject({ ok: true });
-      const diagnostics = (diag?.details as { diagnostics: Record<string, unknown> }).diagnostics;
-      expect(diagnostics.canonicalStorePath).toBe(path.resolve(dir, "tickets.json"));
-      expect(diagnostics.canonicalExists).toBe(true);
-      expect(Number(diagnostics.sizeBytes)).toBeGreaterThan(0);
-      expect(diagnostics.ticketCount).toBe(2);
-      expect(diagnostics.moduleStorePath).toBe(path.resolve(elsewhere));
-      expect(diagnostics.moduleStorePathMatchesCanonical).toBe(false);
+      const details = diag?.details as { diagnostics?: Record<string, unknown> } | undefined;
+      const diagnostics = details?.diagnostics;
+      expect(diagnostics).toBeDefined();
+      expect(diagnostics?.canonicalStorePath).toBe(path.resolve(dir, "tickets.json"));
+      expect(diagnostics?.canonicalExists).toBe(true);
+      expect(Number(diagnostics?.sizeBytes)).toBeGreaterThan(0);
+      expect(diagnostics?.ticketCount).toBe(2);
+      expect(diagnostics?.moduleStorePath).toBe(path.resolve(elsewhere));
+      expect(diagnostics?.moduleStorePathMatchesCanonical).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -300,10 +312,12 @@ describe("studio platform tool", () => {
       );
       const diag = await tool?.execute("1", { action: "tickets_diag" });
       expect(diag?.details).toMatchObject({ ok: true });
-      const diagnostics = (diag?.details as { diagnostics: Record<string, unknown> }).diagnostics;
-      expect(diagnostics.canonicalExists).toBe(true);
-      expect(diagnostics.ticketCount).toBe(1);
-      expect(String(diagnostics.importError)).toMatch(/loader context broken/);
+      const details = diag?.details as { diagnostics?: Record<string, unknown> } | undefined;
+      const diagnostics = details?.diagnostics;
+      expect(diagnostics).toBeDefined();
+      expect(diagnostics?.canonicalExists).toBe(true);
+      expect(diagnostics?.ticketCount).toBe(1);
+      expect(String(diagnostics?.importError)).toMatch(/loader context broken/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -318,8 +332,10 @@ describe("studio platform tool", () => {
         { platformDir: dir, importTickets: async () => fakeTicketsModule({}) },
       );
       const bogus = await tool?.execute("1", { action: "tickets_clobber" });
-      expect(bogus?.details).toMatchObject({ ok: false });
-      expect(String((bogus?.details as { reason?: string }).reason)).toMatch(/Unknown action/);
+      expect(bogus?.details).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/Unknown action/),
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

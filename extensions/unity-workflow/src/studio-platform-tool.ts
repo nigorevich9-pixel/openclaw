@@ -78,9 +78,13 @@ function saveGuard(
   storeFile: string,
   view: Store,
 ): { ok: true } | { ok: false; reason: string; diagnostics: Record<string, unknown> } {
-  if (view.tickets.length > 0) return { ok: true };
-  if (!existsSync(storeFile)) return { ok: true };
-  let fileTicketCount = 0;
+  if (view.tickets.length > 0) {
+    return { ok: true };
+  }
+  if (!existsSync(storeFile)) {
+    return { ok: true };
+  }
+  let fileTicketCount: number;
   try {
     const parsed = JSON.parse(readFileSync(storeFile, "utf8"));
     fileTicketCount = Array.isArray(parsed.tickets) ? parsed.tickets.length : -1;
@@ -98,7 +102,9 @@ function saveGuard(
 }
 
 export function studioPlatformTool(ctx: { agentId?: string }, deps: StudioPlatformDeps = {}) {
-  if (!ctx.agentId || !allowed.has(ctx.agentId)) return null;
+  if (!ctx.agentId || !allowed.has(ctx.agentId)) {
+    return null;
+  }
   const agentId = ctx.agentId;
   const platformDir = deps.platformDir ?? CANONICAL_PLATFORM_DIR;
   const storeFile = path.resolve(platformDir, "tickets.json");
@@ -181,7 +187,9 @@ export function studioPlatformTool(ctx: { agentId?: string }, deps: StudioPlatfo
         }
         const tickets = await importTickets();
         const store = tickets.loadStore(storeFile);
-        if (action === "tickets_list") return jsonResult({ ok: true, tickets: store.tickets });
+        if (action === "tickets_list") {
+          return jsonResult({ ok: true, tickets: store.tickets });
+        }
         if (action === "tickets_propose") {
           const ticket = tickets.proposeTicket(
             store,
@@ -189,8 +197,9 @@ export function studioPlatformTool(ctx: { agentId?: string }, deps: StudioPlatfo
             String(params.proposal ?? ""),
           );
           const guard = saveGuard(storeFile, store);
-          if (!guard.ok)
+          if (!guard.ok) {
             return jsonResult({ ok: false, reason: guard.reason, diagnostics: guard.diagnostics });
+          }
           tickets.saveStore(storeFile, store);
           return jsonResult({ ok: true, ticket });
         }
@@ -202,8 +211,9 @@ export function studioPlatformTool(ctx: { agentId?: string }, deps: StudioPlatfo
             String(params.evidence ?? ""),
           );
           const guard = saveGuard(storeFile, store);
-          if (!guard.ok)
+          if (!guard.ok) {
             return jsonResult({ ok: false, reason: guard.reason, diagnostics: guard.diagnostics });
+          }
           tickets.saveStore(storeFile, store);
           return jsonResult({ ok: true, ticket });
         }

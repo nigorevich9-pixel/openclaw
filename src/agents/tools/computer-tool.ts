@@ -386,7 +386,7 @@ export function createComputerTool(options?: {
       // parameter name self-corrects in one round instead of burning retries
       // (ticket 6e7581271d72e573). receivedCallKeys reflects the model's original
       // call, before this grant path injects target/node.
-      const receivedKeys = [...receivedCallKeys].sort();
+      const receivedKeys = receivedCallKeys.toSorted();
       const expectation = grantedWindow?.ref
         ? `Expected the windowRef returned by list_windows; received call keys: ${receivedKeys.join(", ") || "(none)"}.`
         : `No registered window bound yet; call list_windows first; received call keys: ${receivedKeys.join(", ") || "(none)"}.`;

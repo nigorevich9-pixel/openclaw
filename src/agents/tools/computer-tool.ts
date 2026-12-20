@@ -162,9 +162,54 @@ function closestDeclaredParameterName(
   return bestScore >= 4 ? best : undefined;
 }
 
+/**
+ * Fallback for confabulated names the prefix heuristic cannot match (short
+ * names like `key`, or semantic renames): suggests the unique declared
+ * parameter whose description mentions the name as a whole word. Ambiguous or
+ * absent mentions yield no suggestion. Derived from the declared schema,
+ * never a hardcoded mapping.
+ */
+function descriptionMentionedParameterName(
+  name: string,
+  descriptions: ReadonlyMap<string, string>,
+): string | undefined {
+  const token = name.toLowerCase();
+  if (token.length < 2) {
+    return undefined;
+  }
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`\\b${escaped}\\b`, "i");
+  let best: string | undefined;
+  for (const [candidate, description] of descriptions) {
+    if (pattern.test(description)) {
+      if (best !== undefined) {
+        return undefined;
+      }
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function declaredParameterDescriptionIndex(schema: unknown): Map<string, string> {
+  const index = new Map<string, string>();
+  const properties = (schema as { properties?: Record<string, unknown> }).properties;
+  if (!properties) {
+    return index;
+  }
+  for (const [name, spec] of Object.entries(properties)) {
+    const description = (spec as { description?: unknown }).description;
+    if (typeof description === "string" && description.trim()) {
+      index.set(name, description);
+    }
+  }
+  return index;
+}
+
 function unknownParameterMessage(
   params: Record<string, unknown>,
   declared: ReadonlySet<string>,
+  descriptions: ReadonlyMap<string, string>,
 ): string | undefined {
   const unknown = Object.keys(params).filter((key) => !declared.has(key));
   if (unknown.length === 0) {
@@ -172,7 +217,9 @@ function unknownParameterMessage(
   }
   return unknown
     .map((key) => {
-      const closest = closestDeclaredParameterName(key, declared);
+      const closest =
+        closestDeclaredParameterName(key, declared) ??
+        descriptionMentionedParameterName(key, descriptions);
       return closest ? `unknown parameter ${key}; expected ${closest}` : `unknown parameter ${key}`;
     })
     .join("; ");
@@ -271,6 +318,7 @@ export function createComputerTool(options?: {
     "gatewayToken",
     "timeoutMs",
   ]);
+  const declaredParameterDescriptions = declaredParameterDescriptionIndex(parameterSchema);
   let capabilityNotice: string | undefined;
   let grantedWindow: { ref: string; key: string } | undefined;
   let activeSubject: GameWindowSubject | undefined;
@@ -489,7 +537,11 @@ export function createComputerTool(options?: {
         signal?.throwIfAborted();
         const params = prepareComputerArguments(args) as Record<string, unknown>;
         if (isRecord(params)) {
-          const unknownMessage = unknownParameterMessage(params, declaredParameterNames);
+          const unknownMessage = unknownParameterMessage(
+            params,
+            declaredParameterNames,
+            declaredParameterDescriptions,
+          );
           if (unknownMessage) {
             return markToolExecutionRefused(
               jsonResult({

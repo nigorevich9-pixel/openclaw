@@ -6,7 +6,9 @@
 // properties, and the game-window grant path turned that into a baffling
 // QA_GAME_WINDOW_MISMATCH after repeated retries. The strictness check rejects
 // unknown names before dispatch, with closest-declared suggestions derived
-// from the declared schema properties.
+// from the declared schema properties: a prefix heuristic first, then a
+// description-driven fallback for names the prefix heuristic cannot match
+// (short confabulations like `key`, whose combo value lives in `text`).
 import { afterEach, describe, expect, it } from "vitest";
 import {
   registerGameWindowSubjectResolver,
@@ -118,11 +120,22 @@ describe("6e7581271d72e573 strictness: confabulated parameter names fail fast", 
     expect(String(detailsOf(delivery).message)).toContain(
       "unknown parameter deliveryModeValue; expected deliveryMode",
     );
-    // `key` shares no meaningful prefix with any declared name (the key combo
-    // lives in `text`), so it is rejected without a false suggestion.
+    // `key` is not a declared parameter (the key combo lives in `text`); the
+    // prefix heuristic cannot match a 3-character name, so the description-driven
+    // fallback suggests the unique parameter whose description mentions `key`.
     const keyCall = await tool.execute("t4", { action: "key", key: "w" });
-    expect(String(detailsOf(keyCall).message)).toContain("unknown parameter key");
+    expect(String(detailsOf(keyCall).message)).toContain("unknown parameter key; expected text");
     expect(String(detailsOf(keyCall).message)).not.toContain("expected key");
+  });
+
+  it("leaves ambiguous description mentions unsuggested", async () => {
+    const tool = createComputerTool();
+    // "reference" is mentioned by both the windowRef and elementRef descriptions.
+    const result = await tool.execute("t5", { action: "key", reference: "x" });
+    expect(detailsOf(result).code).toBe("UNKNOWN_PARAMETER");
+    const message = String(detailsOf(result).message ?? "");
+    expect(message).toContain("unknown parameter reference");
+    expect(message).not.toContain("expected reference");
   });
 
   it("grant path: the QA corrupted-name shape is refused pre-dispatch with UNKNOWN_PARAMETER", async () => {

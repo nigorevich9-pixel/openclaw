@@ -67,6 +67,13 @@ export type WorkflowState = {
   interactiveRequired?: boolean;
   scoreRequired?: boolean;
   editorVerifiedHead?: string;
+  /**
+   * Honest EDITOR_VERIFIED passed=false evidence (ticket cfe91466f5826291):
+   * the head and scene of the failed inspection plus the frame kept in
+   * lastEditorFrame. Used by the build gate to resolve the Game View
+   * viewport; never used to fake editorVerified.
+   */
+  editorFailedRecord?: { head: string; scenePath: string };
   editorEvidence?: string;
   failedBuild?: { id?: string; path?: string; commit?: string; hash?: string; defect: string };
   buildSceneHashes?: Record<string, string>;
@@ -449,6 +456,17 @@ export function advance(
         buildVerified: false,
         qaVerified: false,
         lastVisualObservation,
+        // Ticket cfe91466f5826291: the honest failed record keeps its
+        // inspection evidence (head + scene + frame) so the build gate can
+        // resolve the Game View viewport from the recorded PNG instead of
+        // blocking machine-side. The verdict itself stays honest:
+        // editorVerified remains false and QA gates still require a
+        // matching editor self-test.
+        lastEditorFrame: request.screenshotPath,
+        editorFailedRecord: {
+          head: facts.headSha ?? "",
+          scenePath: request.scenePath ?? "",
+        },
       }),
     };
   }

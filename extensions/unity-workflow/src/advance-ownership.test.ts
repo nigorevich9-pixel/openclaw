@@ -115,3 +115,75 @@ test("only the assigned session can submit its own workflow stages", async (t) =
   assert.match(mismatch.reason, /1280x720.*1x1/);
   assert.deepEqual(await loadState(projectPath), verified);
 });
+
+test("the QA frame comparison falls back to the last editor frame PNG when no viewport was recorded", async (t) => {
+  const root = await mkdtemp(path.resolve("D:/Projects", ".unity-qa-viewport-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectPath = path.join(root, "game");
+  await mkdir(path.join(projectPath, "ProjectSettings"), { recursive: true });
+  await mkdir(path.join(projectPath, "Packages"));
+  await writeFile(
+    path.join(projectPath, "ProjectSettings/ProjectVersion.txt"),
+    `m_EditorVersion: ${PINNED_EDITOR}\n`,
+  );
+  await writeFile(path.join(projectPath, "Packages/manifest.json"), "{}");
+  execFileSync("git", ["init", "--quiet", projectPath]);
+
+  const pngHeader = (width: number, height: number) => {
+    const header = Buffer.alloc(24);
+    Buffer.from("89504e470d0a1a0a", "hex").copy(header, 0);
+    header.writeUInt32BE(13, 8);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(width, 16);
+    header.writeUInt32BE(height, 20);
+    return header;
+  };
+  await mkdir(path.join(projectPath, "Logs"), { recursive: true });
+  const editorFrame = path.join(projectPath, "Logs", "editor.png");
+  await writeFile(editorFrame, pngHeader(640, 360));
+  const playerFrame = path.join(projectPath, "Logs", "player.png");
+  await writeFile(playerFrame, pngHeader(1280, 720));
+
+  const buildPath = path.join(projectPath, "Player.exe");
+  const state = {
+    ...emptyState(projectPath),
+    stage: "BUILD_VERIFIED" as const,
+    developerSessionKey: "agent:developer:subagent:dev",
+    qaSessionKey: "agent:qa:subagent:test",
+    buildId: "test",
+    buildVerified: true,
+    buildPath,
+    exeSha256: "abc",
+    // editorViewport intentionally unrecorded: the QA path must resolve the
+    // editor size from the honest frame PNG (same fallback as the build gate).
+    lastEditorFrame: editorFrame,
+  };
+  await saveState(state);
+  await writeFile(
+    playerFrame + ".capture.json",
+    JSON.stringify({
+      captureMethod: "verified-client",
+      pid: 123,
+      windowHandle: "0xABC",
+      exePath: buildPath,
+      exeSha256: "abc",
+      frameSha256: await sha256File(playerFrame),
+    }),
+  );
+
+  const tool = workflowAdvanceTool({} as Parameters<typeof workflowAdvanceTool>[0], PINNED_EDITOR, {
+    agentId: "qa",
+    sessionKey: "agent:qa:subagent:test",
+  });
+  const result = await tool.execute("test", {
+    projectPath,
+    stage: "QA_PASSED",
+    passed: true,
+    buildId: "test",
+    playerLog: "clean",
+    beforeScreenshot: playerFrame,
+  });
+  const parsed = JSON.parse(result.content[0]!.text);
+  assert.equal(parsed.code, "QA_VIEWPORT_MISMATCH");
+  assert.match(parsed.reason, /Editor PNG: 640x360; Player PNG: 1280x720/);
+});

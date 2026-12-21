@@ -2,7 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rmdir, writeFile } from "node:fs/
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
-import { viewportProblem } from "./build-preflight.js";
+import { resolveEditorViewport, viewportProblem } from "./build-preflight.js";
 import { qaRejection } from "./developer-recovery.js";
 import { PINNED_EDITOR, editorVersionError, projectVersionError } from "./editor-version.js";
 import { hasVisualCriteria, interactionRequirements, sceneHashes } from "./evidence.js";
@@ -208,8 +208,7 @@ export function workflowAdvanceTool(
           return rejectQa("BUILD_ID_MISMATCH", "Use the exact verified buildId.");
         }
         const frames = [stringValue(params.beforeScreenshot)];
-        const editorSize =
-          state.editorViewport ?? (await frameSize(projectPath, state.lastEditorFrame));
+        const editorSize = await resolveEditorViewport(projectPath, state);
         if (state.interactiveRequired || params.afterScreenshot) {
           frames.push(stringValue(params.afterScreenshot));
         }

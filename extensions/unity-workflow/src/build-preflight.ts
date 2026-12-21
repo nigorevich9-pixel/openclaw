@@ -3,7 +3,21 @@ import path from "node:path";
 import { Type } from "typebox";
 import { projectVersionError } from "./editor-version.js";
 import { fileExists, loadState, resolveInside, workflowDir } from "./io.js";
+import { frameSize } from "./player-frame.js";
 import { jsonResult, stringValue, underProjects, unity } from "./support.js";
+
+/**
+ * Single source of truth for Game View viewport resolution shared by the
+ * build gate and the QA frame comparison (ticket cfe91466f5826291): the
+ * recorded verified viewport, or the dimensions of the latest honest editor
+ * frame PNG when no verified viewport was recorded.
+ */
+export async function resolveEditorViewport(
+  projectPath: string,
+  state: { editorViewport?: string; lastEditorFrame?: string },
+): Promise<string | undefined> {
+  return state.editorViewport ?? (await frameSize(projectPath, state.lastEditorFrame));
+}
 
 export function targetViewport(criteria: string): { width: number; height: number; mode: number } {
   // Only dimensions on an explicit target/resolution line, not a grid size or an example.

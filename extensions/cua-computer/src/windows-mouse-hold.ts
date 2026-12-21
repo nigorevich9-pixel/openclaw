@@ -16,10 +16,19 @@
 //       (deadline, cancellation, focus loss, injection failure). A
 //       native-layer crash without finally execution remains the same
 //       documented residual risk as the key hold.
-// Movement is RELATIVE (MOUSEEVENTF_MOVE without ABSOLUTE) with per-step
-// deltas that sum exactly to the requested travel: state-polled games
-// sample mouse deltas while the button is held, which absolute teleport
-// pairs and tap-only wires do not provide.
+// Movement semantics (rev. BL-010 EPP repair): positioning uses ONE
+// ABSOLUTE move (MOUSEEVENTF_MOVE|ABSOLUTE) which is exact 1:1 even with
+// Windows pointer acceleration enabled - EPP scales relative moves
+// 1.0x-3.3x by delta magnitude (measured on the QA node), which is what
+// mispositioned the old relative-move button-down into a foreign window.
+// Nothing is held yet, so game-delta semantics are not needed there. The
+// held travel stays RELATIVE (MOUSEEVENTF_MOVE without ABSOLUTE) because
+// state-polled games sample real mouse deltas while the button is held,
+// but every correction is closed-loop: the cursor position is read back
+// and the residual to the interpolated target is compensated with a
+// scale-learned relative delta, so pointer acceleration can neither
+// displace the button-down nor leave the final placement short of
+// (toX,toY).
 
 import { parseKeyChord } from "./actions.js";
 import {
@@ -179,11 +188,114 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
+ * Final-placement tolerance in physical pixels per axis. GetCursorPos is
+ * pixel-granular and the verified absolute landing error is <= 1 px, so 1 px
+ * is the honest accuracy bound of the whole gesture.
+ */
+const POSITION_TOLERANCE_PX = 1;
+/** Bounded closed-loop relative positioning attempts before declaring failure. */
+const POSITION_MAX_ATTEMPTS = 6;
+/** Bounded settle attempts after the deadline so the last corrections land. */
+const SETTLE_MAX_ATTEMPTS = 8;
+// Pointer-acceleration scale estimate bounds. The measured QA-node EPP curve
+// spans 1.0x-3.3x; the bounds keep a bad single measurement from producing an
+// absurd correction without ever excluding the plausible range.
+const SCALE_MIN = 0.25;
+const SCALE_MAX = 8;
+
+function withinPlacementTolerance(x: number, y: number, targetX: number, targetY: number): boolean {
+  return (
+    Math.abs(x - targetX) <= POSITION_TOLERANCE_PX && Math.abs(y - targetY) <= POSITION_TOLERANCE_PX
+  );
+}
+
+/**
+ * Learn the pointer-acceleration scale from one move's measured landing.
+ * Invalid measurements (zero sent delta, no movement, non-finite) keep the
+ * previous estimate; the result is clamped to the plausible EPP band.
+ */
+function clampScaleEstimate(sent: number, actual: number, previous: number): number {
+  if (sent === 0) {
+    return previous;
+  }
+  const measured = actual / sent;
+  if (!Number.isFinite(measured) || measured <= 0) {
+    return previous;
+  }
+  return Math.min(SCALE_MAX, Math.max(SCALE_MIN, measured));
+}
+
+/**
+ * One relative correction delta for a residual: pre-divided by the learned
+ * pointer-acceleration scale so the move lands ON the residual instead of k
+ * times it. A raw residual resend oscillates and diverges for k>2 (each
+ * round overshoots by k-1); a residual of at least 1 px always yields a move
+ * of at least 1 px toward the target.
+ */
+function correctionDelta(residual: number, scaleEstimate: number): number {
+  if (residual === 0) {
+    return 0;
+  }
+  const scaled = Math.round(residual / scaleEstimate);
+  return scaled !== 0 ? scaled : Math.sign(residual);
+}
+
+/**
+ * Bounded closed-loop relative positioning onto (targetX,targetY): each
+ * attempt reads the cursor, pre-divides the residual by the learned
+ * pointer-acceleration scale and sends ONE relative move, then measures
+ * where it landed (next attempt start; the poll cadence is the settle
+ * window) before planning the next correction. Returns true when the cursor
+ * reaches the tolerance band, false when the attempts or injections ran out
+ * (the caller decides how to report that). Used for the pre-gesture
+ * positioning fallback (targets outside the primary monitor, which absolute
+ * normalization cannot represent) - never while a button is held.
+ */
+async function settleCursorRelative(
+  backend: Pick<WindowsPointerBackend, "cursorPosition" | "mouseMoveRel">,
+  targetX: number,
+  targetY: number,
+  maxAttempts: number,
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>,
+): Promise<boolean> {
+  let scaleEstimateX = 1;
+  let scaleEstimateY = 1;
+  let lastSentX = 0;
+  let lastSentY = 0;
+  let lastCursor: { x: number; y: number } | undefined;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const cursor = backend.cursorPosition();
+    if (lastCursor !== undefined) {
+      scaleEstimateX = clampScaleEstimate(lastSentX, cursor.x - lastCursor.x, scaleEstimateX);
+      scaleEstimateY = clampScaleEstimate(lastSentY, cursor.y - lastCursor.y, scaleEstimateY);
+    }
+    if (withinPlacementTolerance(cursor.x, cursor.y, targetX, targetY)) {
+      return true;
+    }
+    const deltaX = correctionDelta(targetX - cursor.x, scaleEstimateX);
+    const deltaY = correctionDelta(targetY - cursor.y, scaleEstimateY);
+    if (!backend.mouseMoveRel(deltaX, deltaY)) {
+      return false;
+    }
+    lastSentX = deltaX;
+    lastSentY = deltaY;
+    lastCursor = cursor;
+    // Let the injected move land before measuring it: SendInput delivery is
+    // asynchronous to the caller. The poll cadence is the settle window.
+    await sleep(HOLD_KEY_POLL_MS);
+  }
+  const final = backend.cursorPosition();
+  return withinPlacementTolerance(final.x, final.y, targetX, targetY);
+}
+
+/**
  * Hold one mouse button for a bounded duration while moving the cursor from
- * (fromX,fromY) to (toX,toY) in per-step relative deltas. Returns only after
- * the button and every modifier are released (or release failed, which is
- * reported, never hidden). Refusals and injection failures throw; early
- * terminations (focus loss, cancellation) return status "aborted".
+ * (fromX,fromY) to (toX,toY): one absolute positioning move before the
+ * button goes down, then closed-loop relative travel (scale-learned
+ * corrections against the interpolated target) with a bounded settle tail.
+ * Returns only after the button and every modifier are released (or release
+ * failed, which is reported, never hidden). Refusals and injection failures
+ * throw; early terminations (focus loss, cancellation) return status "aborted".
  */
 export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<HoldMouseDragResult> {
   const { backend, pid, windowId } = options;
@@ -230,17 +342,45 @@ export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<Hold
     );
   }
 
-  // Position the cursor at the drag start with one relative move (DPI-safe:
-  // no ABSOLUTE normalization, works across monitors). Failure here is a
-  // pre-gesture injection failure: nothing is held yet.
-  const cursor = backend.cursorPosition();
-  const positionDx = options.fromX - cursor.x;
-  const positionDy = options.fromY - cursor.y;
-  if ((positionDx !== 0 || positionDy !== 0) && !backend.mouseMoveRel(positionDx, positionDy)) {
-    emit({ ...base, status: "failed", reason: "injection_failed" });
-    throw new Error(
-      "COMPUTER_DRIVER_ERROR: mouse drag cursor positioning failed; nothing was held",
-    );
+  // Position the cursor at the drag start BEFORE any button goes down. One
+  // ABSOLUTE move is exact 1:1 even with Windows pointer acceleration
+  // enabled (EPP scales relative moves 1.0x-3.3x by delta magnitude - the
+  // measured QA-node curve that mispositioned the old relative-move
+  // button-down into a foreign window). Nothing is held yet, so
+  // game-delta semantics are not needed here. Absolute normalization covers
+  // the primary monitor only; outside it (or when the absolute landing
+  // misses the tolerance), fall back to bounded closed-loop relative
+  // positioning. Failure here is a pre-gesture injection failure: nothing
+  // is held yet.
+  const start = backend.cursorPosition();
+  if (start.x !== options.fromX || start.y !== options.fromY) {
+    const size = backend.primaryMonitorSize();
+    const absoluteUsable =
+      size !== undefined &&
+      options.fromX >= 0 &&
+      options.fromX < size.width &&
+      options.fromY >= 0 &&
+      options.fromY < size.height;
+    let positioned = false;
+    if (absoluteUsable && backend.mouseMoveAbs(options.fromX, options.fromY)) {
+      const landed = backend.cursorPosition();
+      positioned = withinPlacementTolerance(landed.x, landed.y, options.fromX, options.fromY);
+    }
+    if (!positioned) {
+      positioned = await settleCursorRelative(
+        backend,
+        options.fromX,
+        options.fromY,
+        POSITION_MAX_ATTEMPTS,
+        sleep,
+      );
+    }
+    if (!positioned) {
+      emit({ ...base, status: "failed", reason: "injection_failed" });
+      throw new Error(
+        "COMPUTER_DRIVER_ERROR: mouse drag cursor positioning failed; nothing was held",
+      );
+    }
   }
 
   const downModifiers: number[] = [];
@@ -297,8 +437,17 @@ export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<Hold
     const deadline = startAt + durationMs;
     const totalDx = options.toX - options.fromX;
     const totalDy = options.toY - options.fromY;
-    let sentDx = 0;
-    let sentDy = 0;
+    // Closed-loop travel state: the pointer-acceleration scale is learned
+    // from each correction's measured landing, and every poll steers the
+    // ACTUAL cursor at the time-interpolated target instead of open-loop
+    // summing planned deltas. Under EPP the planned deltas no longer equal
+    // the cursor travel; the residual feedback is what makes the placement
+    // exact despite acceleration.
+    let scaleEstimateX = 1;
+    let scaleEstimateY = 1;
+    let lastSentX = 0;
+    let lastSentY = 0;
+    let lastCursor: { x: number; y: number } | undefined;
     let mismatchSince: number | undefined;
     while (now() < deadline) {
       const remaining = deadline - now();
@@ -313,15 +462,24 @@ export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<Hold
         reason = "cancelled";
         break;
       }
-      // Proportional interpolation; rounding targets keep the accumulated
-      // integer deltas exact so the travel sums to (toX-fromX, toY-fromY).
+      const cursor = backend.cursorPosition();
+      // Learn the scale from the previous correction move: it has landed by
+      // now (the poll cadence is the settle window).
+      if (lastCursor !== undefined) {
+        scaleEstimateX = clampScaleEstimate(lastSentX, cursor.x - lastCursor.x, scaleEstimateX);
+        scaleEstimateY = clampScaleEstimate(lastSentY, cursor.y - lastCursor.y, scaleEstimateY);
+      }
+      lastCursor = cursor;
+      // Proportional interpolation: the target is time-based; the residual
+      // (target - actual cursor) is what gets corrected, so acceleration
+      // displacement is compensated instead of accumulating.
       const progress = Math.min(1, (now() - startAt) / durationMs);
-      const targetDx = Math.round(totalDx * progress);
-      const targetDy = Math.round(totalDy * progress);
-      const stepDx = targetDx - sentDx;
-      const stepDy = targetDy - sentDy;
-      if (stepDx !== 0 || stepDy !== 0) {
-        if (!backend.mouseMoveRel(stepDx, stepDy)) {
+      const targetX = options.fromX + Math.round(totalDx * progress);
+      const targetY = options.fromY + Math.round(totalDy * progress);
+      if (!withinPlacementTolerance(cursor.x, cursor.y, targetX, targetY)) {
+        const deltaX = correctionDelta(targetX - cursor.x, scaleEstimateX);
+        const deltaY = correctionDelta(targetY - cursor.y, scaleEstimateY);
+        if (!backend.mouseMoveRel(deltaX, deltaY)) {
           release();
           emit({
             ...base,
@@ -336,9 +494,12 @@ export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<Hold
             "COMPUTER_DRIVER_ERROR: mouse drag movement injection failed; held state was released",
           );
         }
-        sentDx = targetDx;
-        sentDy = targetDy;
+        lastSentX = deltaX;
+        lastSentY = deltaY;
         movesSent += 1;
+      } else {
+        lastSentX = 0;
+        lastSentY = 0;
       }
       // U3: only a STABLE foreground change aborts; transient switches keep
       // the gesture alive.
@@ -352,6 +513,53 @@ export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<Hold
         reason = "focus_lost";
         break;
       }
+    }
+    // Bounded settle tail: the interpolated target reaches (toX,toY) exactly
+    // at the deadline, but the final corrections may still be in flight.
+    // While the button is STILL held, settle the cursor onto the final
+    // target so the placement is exact when the game samples it. The tail
+    // keeps learning the acceleration scale from its own moves (a stale
+    // estimate under-corrects small moves and converges too slowly).
+    // Bounded: at most SETTLE_MAX_ATTEMPTS polls; a stable focus loss,
+    // cancellation or a missed settle move ends the tail immediately
+    // (U2/U4 still release).
+    let tailSentX = lastSentX;
+    let tailSentY = lastSentY;
+    let tailCursor = lastCursor;
+    for (let attempt = 0; attempt < SETTLE_MAX_ATTEMPTS; attempt++) {
+      // U2: never settle movement toward a window that is no longer ours.
+      if (backend.foregroundHwnd() !== hwnd) {
+        break;
+      }
+      try {
+        await sleep(pollMs, options.signal);
+      } catch {
+        break;
+      }
+      if (options.signal?.aborted) {
+        break;
+      }
+      const cursor = backend.cursorPosition();
+      if (tailCursor !== undefined) {
+        scaleEstimateX = clampScaleEstimate(tailSentX, cursor.x - tailCursor.x, scaleEstimateX);
+        scaleEstimateY = clampScaleEstimate(tailSentY, cursor.y - tailCursor.y, scaleEstimateY);
+      }
+      tailCursor = cursor;
+      if (withinPlacementTolerance(cursor.x, cursor.y, options.toX, options.toY)) {
+        tailSentX = 0;
+        tailSentY = 0;
+        break;
+      }
+      const deltaX = correctionDelta(options.toX - cursor.x, scaleEstimateX);
+      const deltaY = correctionDelta(options.toY - cursor.y, scaleEstimateY);
+      if (!backend.mouseMoveRel(deltaX, deltaY)) {
+        // Best-effort refinement: a missed settle move does not fail the
+        // completed hold; the button is released by the finally below.
+        break;
+      }
+      tailSentX = deltaX;
+      tailSentY = deltaY;
+      movesSent += 1;
     }
     if (reason === undefined && now() >= deadline) {
       status = "released";

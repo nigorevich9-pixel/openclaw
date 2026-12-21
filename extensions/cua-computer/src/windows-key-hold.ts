@@ -1,9 +1,13 @@
 // Bounded sustained key hold for the Windows game-window path.
 // Ticket 508cbc6211604b31, repair spec knowledge-base/specs/HOLD-KEY-WINDOWS-BACKEND.md.
 // Ticket b220dc27dbee08ff (BL-010) extends the same in-process backend with a
-// mouse surface (button hold + relative move deltas + foreground-verified taps):
+// mouse surface (button hold + pointer-acceleration-proof movement + foreground-verified taps):
 // the pinned driver wire reports ok:true for foreground drags while state-polled
 // games receive nothing, so sustained pointer input shares these U1-U4 guarantees.
+// Movement semantics (BL-010 EPP repair): positioning uses one ABSOLUTE move
+// (exact 1:1 under Windows pointer acceleration, which scales relative moves
+// by a magnitude-dependent factor); the held travel stays RELATIVE so
+// state-polled games keep sampling real deltas, corrected closed-loop.
 //
 // The pinned cua-driver (0.37.0, verified unchanged through 0.77.1) exposes key
 // taps only; state-polled games sample held key state and taps do not move them.
@@ -34,12 +38,15 @@ const KEYEVENTF_KEYUP = 0x0002;
 const INPUT_KEYBOARD = 1;
 const INPUT_MOUSE = 0;
 const MOUSEEVENTF_MOVE = 0x0001;
+const MOUSEEVENTF_ABSOLUTE = 0x8000;
 const MOUSEEVENTF_LEFTDOWN = 0x0002;
 const MOUSEEVENTF_LEFTUP = 0x0004;
 const MOUSEEVENTF_RIGHTDOWN = 0x0008;
 const MOUSEEVENTF_RIGHTUP = 0x0010;
 const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
 const MOUSEEVENTF_MIDDLEUP = 0x0040;
+const SM_CXSCREEN = 0;
+const SM_CYSCREEN = 1;
 const MAPVK_VK_TO_VSC = 0;
 // MapVirtualKeyW packs the extended-key bit at 0x01000000.
 const MAPVK_EXTENDED_MASK = 0x01000000;
@@ -98,6 +105,21 @@ export type WindowsPointerBackend = HoldKeyBackend & {
   cursorPosition(): { x: number; y: number };
   /** Inject one relative cursor move (no ABSOLUTE flag); false when undelivered. */
   mouseMoveRel(dx: number, dy: number): boolean;
+  /**
+   * Inject one ABSOLUTE cursor move to a physical screen-pixel target
+   * (MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE, normalized against the primary
+   * monitor). Absolute moves land 1:1 regardless of Windows pointer
+   * acceleration, which scales relative moves by a magnitude-dependent
+   * factor. False when undelivered or when the target is outside the
+   * primary monitor (absolute normalization covers the primary desktop).
+   */
+  mouseMoveAbs(x: number, y: number): boolean;
+  /**
+   * Primary monitor size in the same screen-pixel space as
+   * cursorPosition(), or undefined when it cannot be resolved. Lets the
+   * caller decide whether an absolute move can represent the target.
+   */
+  primaryMonitorSize(): { width: number; height: number } | undefined;
   /** Inject one mouse button down; false when the injection was not delivered. */
   mouseButtonDown(button: MouseButtonName): boolean;
   /** Inject one mouse button up; false when the injection was not delivered. */
@@ -429,6 +451,7 @@ async function initWindowsKeyHoldBackend(): Promise<WindowsPointerBackend> {
 
   const GetForegroundWindow = user32.func("GetForegroundWindow", "void*", []);
   const GetCursorPos = user32.func("GetCursorPos", "bool", [koffi.pointer(POINT)]);
+  const GetSystemMetrics = user32.func("GetSystemMetrics", "int32", ["int32"]);
   const GetWindowRect = user32.func("GetWindowRect", "bool", ["void*", koffi.pointer(RECT)]);
   const ClientToScreen = user32.func("ClientToScreen", "bool", ["void*", koffi.pointer(POINT)]);
   const SendInput = user32.func("SendInput", "int32", ["uint32", koffi.pointer(INPUT), "int32"]);
@@ -544,6 +567,29 @@ async function initWindowsKeyHoldBackend(): Promise<WindowsPointerBackend> {
     },
     mouseMoveRel(dx, dy) {
       return injectMouse(MOUSEEVENTF_MOVE, dx, dy);
+    },
+    mouseMoveAbs(x, y) {
+      const width = GetSystemMetrics(SM_CXSCREEN);
+      const height = GetSystemMetrics(SM_CYSCREEN);
+      if (width <= 0 || height <= 0 || x < 0 || x >= width || y < 0 || y >= height) {
+        return false;
+      }
+      // Normalized device coordinates (0..65535 across the primary desktop).
+      // GetSystemMetrics and GetCursorPos stay consistent within the
+      // process DPI context (both virtualized when unaware, both physical
+      // when aware); the 1:1 landing was verified (error <= 1 px) in both
+      // contexts on the QA node (BL-010 EPP probe, 2026-12-21).
+      const nx = Math.round((x * 65536) / width);
+      const ny = Math.round((y * 65536) / height);
+      return injectMouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, nx, ny);
+    },
+    primaryMonitorSize() {
+      const width = GetSystemMetrics(SM_CXSCREEN);
+      const height = GetSystemMetrics(SM_CYSCREEN);
+      if (width <= 0 || height <= 0) {
+        return undefined;
+      }
+      return { width, height };
     },
     mouseButtonDown(button) {
       return injectMouse(mouseButtonFlags(button).down, 0, 0);

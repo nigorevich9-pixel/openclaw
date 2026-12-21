@@ -14,6 +14,16 @@ type FakePointerOptions = {
   hwnd?: bigint | undefined;
   foregroundAt?: (now: number) => bigint;
   cursorAt?: { x: number; y: number };
+  /**
+   * Simulated Windows pointer acceleration (EPP) applied to RELATIVE moves:
+   * the cursor travels delta * scale. A function receives the requested
+   * delta so a magnitude-dependent curve can be fixtures-tested.
+   */
+  moveScale?: number | ((dx: number, dy: number) => { x: number; y: number });
+  /** Landing error of an absolute positioning move, in pixels (default exact). */
+  absError?: { x: number; y: number };
+  /** Primary monitor size reported by the backend; undefined = unresolved. */
+  primarySize?: { width: number; height: number };
   failButtonDown?: boolean;
   failMoveOnCall?: number;
   failKeyUp?: boolean;
@@ -25,7 +35,8 @@ type FakePointerOptions = {
 };
 
 type PointerLogEntry =
-  | { op: "move"; dx: number; dy: number }
+  | { op: "moveRel"; dx: number; dy: number }
+  | { op: "moveAbs"; x: number; y: number }
   | { op: "buttonDown"; button: string }
   | { op: "buttonUp"; button: string }
   | { op: "keyDown"; vk: number }
@@ -37,7 +48,11 @@ function createFakePointer(options: FakePointerOptions = {}) {
   let moveCalls = 0;
   // "hwnd" in options distinguishes an explicit undefined (unresolved) from the default.
   const hwnd = "hwnd" in options ? options.hwnd : TARGET_HWND;
-  const cursor = options.cursorAt ?? { x: 100, y: 100 };
+  // Mutable: relative/absolute moves update it so closed-loop corrections
+  // observe their own landings, exactly like GetCursorPos does live.
+  const cursor = { ...(options.cursorAt ?? { x: 100, y: 100 }) };
+  const primarySize =
+    "primarySize" in options ? options.primarySize : { width: 2560, height: 1440 };
   const backend: WindowsPointerBackend = {
     foregroundHwnd: () => options.foregroundAt?.(clock) ?? TARGET_HWND,
     resolveWindowHwnd: () => hwnd,
@@ -52,9 +67,34 @@ function createFakePointer(options: FakePointerOptions = {}) {
     cursorPosition: () => ({ ...cursor }),
     mouseMoveRel: (dx, dy) => {
       moveCalls += 1;
-      log.push({ op: "move", dx, dy });
-      return options.failMoveOnCall === undefined || moveCalls !== options.failMoveOnCall;
+      log.push({ op: "moveRel", dx, dy });
+      if (options.failMoveOnCall === moveCalls) {
+        return false;
+      }
+      const scale =
+        typeof options.moveScale === "function"
+          ? options.moveScale(dx, dy)
+          : { x: options.moveScale ?? 1, y: options.moveScale ?? 1 };
+      cursor.x += Math.round(dx * scale.x);
+      cursor.y += Math.round(dy * scale.y);
+      return true;
     },
+    mouseMoveAbs: (x, y) => {
+      log.push({ op: "moveAbs", x, y });
+      if (
+        primarySize === undefined ||
+        x < 0 ||
+        x >= primarySize.width ||
+        y < 0 ||
+        y >= primarySize.height
+      ) {
+        return false;
+      }
+      cursor.x = x + (options.absError?.x ?? 0);
+      cursor.y = y + (options.absError?.y ?? 0);
+      return true;
+    },
+    primaryMonitorSize: () => (primarySize === undefined ? undefined : { ...primarySize }),
     mouseButtonDown: (button) => {
       log.push({ op: "buttonDown", button });
       return !options.failButtonDown;
@@ -73,12 +113,25 @@ function createFakePointer(options: FakePointerOptions = {}) {
   return {
     backend,
     log,
+    cursor,
     now: () => clock,
     sleep: async (ms: number) => {
       clock += ms;
     },
   };
 }
+
+/**
+ * Measured QA-node EPP curve (BL-010 probe, 2026-12-21): scaling grows with
+ * delta magnitude (MouseSpeed=1, thresholds 6/10); small moves land ~1:1,
+ * large moves ~3.3x. Used as the closed-loop convergence fixture.
+ */
+const EPP_CURVE = (dx: number, dy: number) => {
+  const magnitude = Math.max(Math.abs(dx), Math.abs(dy));
+  const scale =
+    magnitude <= 6 ? 1 : magnitude <= 10 ? 1.2 : magnitude < 50 ? 1.8 : magnitude < 200 ? 2.5 : 3.3;
+  return { x: scale, y: scale };
+};
 
 function dragAuditCollector() {
   const entries: MouseDragAuditEntry[] = [];
@@ -97,7 +150,7 @@ const BASE_DRAG = {
 };
 
 describe("holdMouseDrag", () => {
-  it("positions the cursor, holds the button, and moves in relative steps summing exactly to the travel", async () => {
+  it("positions with one absolute move, holds the button, and travels in closed-loop relative steps", async () => {
     const fake = createFakePointer({ cursorAt: { x: 100, y: 100 } });
     const audit = dragAuditCollector();
     const result = await holdMouseDrag({
@@ -107,21 +160,108 @@ describe("holdMouseDrag", () => {
       sleep: fake.sleep,
       audit: audit.audit,
     });
-    // Cursor positioning move first (start is 200,200; cursor is 100,100).
-    expect(fake.log[0]).toEqual({ op: "move", dx: 100, dy: 100 });
+    // Positioning is ONE absolute move (exact 1:1 under pointer acceleration).
+    expect(fake.log[0]).toEqual({ op: "moveAbs", x: 200, y: 200 });
     // Button down before any gesture movement.
     expect(fake.log[1]).toEqual({ op: "buttonDown", button: "right" });
-    const moves = fake.log.filter((entry) => entry.op === "move").slice(1);
-    const sumX = moves.reduce((acc, entry) => acc + (entry.op === "move" ? entry.dx : 0), 0);
-    const sumY = moves.reduce((acc, entry) => acc + (entry.op === "move" ? entry.dy : 0), 0);
-    expect(sumX).toBe(300);
-    expect(sumY).toBe(0);
-    expect(result.movesSent).toBe(moves.length);
+    // The held travel stays relative (state-polled games sample real deltas)
+    // and lands the cursor exactly on the target.
+    const gestureMoves = fake.log.filter((entry) => entry.op === "moveRel");
+    expect(gestureMoves.length).toBeGreaterThan(0);
+    expect(fake.log.filter((entry) => entry.op === "moveAbs")).toHaveLength(1);
+    expect(fake.cursor.x).toBe(500);
+    expect(fake.cursor.y).toBe(200);
+    expect(result.movesSent).toBe(gestureMoves.length);
     // Button up is the last injection.
     expect(fake.log[fake.log.length - 1]).toEqual({ op: "buttonUp", button: "right" });
     expect(result.status).toBe("released");
     expect(result.releaseFailed).toBe(false);
     expect(audit.entries.at(-1)?.status).toBe("released");
+  });
+
+  it("converges onto the exact target under the measured EPP curve (scale-learned corrections)", async () => {
+    const fake = createFakePointer({ cursorAt: { x: 200, y: 200 }, moveScale: EPP_CURVE });
+    const result = await holdMouseDrag({
+      ...BASE_DRAG,
+      durationMs: 400,
+      toX: 500,
+      toY: 260,
+      backend: fake.backend,
+      now: fake.now,
+      sleep: fake.sleep,
+    });
+    expect(result.status).toBe("released");
+    expect(result.releaseFailed).toBe(false);
+    // Placement within the 1 px tolerance despite 1.0x-3.3x acceleration.
+    expect(Math.abs(fake.cursor.x - 500)).toBeLessThanOrEqual(1);
+    expect(Math.abs(fake.cursor.y - 260)).toBeLessThanOrEqual(1);
+    // The held travel was delivered as relative moves (game-delta semantics).
+    expect(fake.log.filter((entry) => entry.op === "moveRel").length).toBeGreaterThan(0);
+    expect(fake.log[fake.log.length - 1]).toEqual({ op: "buttonUp", button: "right" });
+  });
+
+  it("does not oscillate under a constant 3.3x acceleration (raw residual resend diverges for k>2)", async () => {
+    const fake = createFakePointer({ cursorAt: { x: 200, y: 200 }, moveScale: 3.3 });
+    const result = await holdMouseDrag({
+      ...BASE_DRAG,
+      durationMs: 400,
+      backend: fake.backend,
+      now: fake.now,
+      sleep: fake.sleep,
+    });
+    expect(result.status).toBe("released");
+    expect(Math.abs(fake.cursor.x - 500)).toBeLessThanOrEqual(1);
+    expect(fake.cursor.y).toBe(200);
+  });
+
+  it("positions outside the primary monitor with bounded closed-loop relative moves", async () => {
+    // Absolute normalization covers the primary desktop only; (200,200) is
+    // outside a 150x150 primary, so positioning must fall back to relative.
+    const fake = createFakePointer({
+      cursorAt: { x: 100, y: 100 },
+      primarySize: { width: 150, height: 150 },
+    });
+    await holdMouseDrag({ ...BASE_DRAG, backend: fake.backend, now: fake.now, sleep: fake.sleep });
+    expect(fake.log.some((entry) => entry.op === "moveAbs")).toBe(false);
+    // Positioning fell back to closed-loop relative moves: the first
+    // correction (100,100) from (100,100) lands exactly on the start, so
+    // the button goes down right after.
+    expect(fake.log[0]).toEqual({ op: "moveRel", dx: 100, dy: 100 });
+    expect(fake.log[1]).toEqual({ op: "buttonDown", button: "right" });
+    // The gesture then completes to the target.
+    expect(fake.cursor.x).toBe(500);
+    expect(fake.cursor.y).toBe(200);
+  });
+
+  it("falls back to closed-loop relative positioning when the absolute landing misses the tolerance", async () => {
+    const fake = createFakePointer({ cursorAt: { x: 100, y: 100 }, absError: { x: 60, y: 0 } });
+    await holdMouseDrag({ ...BASE_DRAG, backend: fake.backend, now: fake.now, sleep: fake.sleep });
+    // Absolute move attempted first and landed at (260,200) (60 px x-error,
+    // y exact); the residual to the start (200,200) is (-60,0) and the
+    // relative correction followed BEFORE the button went down.
+    expect(fake.log[0]).toEqual({ op: "moveAbs", x: 200, y: 200 });
+    expect(fake.log[1]).toEqual({ op: "moveRel", dx: -60, dy: 0 });
+    expect(fake.log[2]).toEqual({ op: "buttonDown", button: "right" });
+  });
+
+  it("refuses to start the gesture when positioning cannot be achieved (nothing is held)", async () => {
+    const fake = createFakePointer({
+      cursorAt: { x: 100, y: 100 },
+      primarySize: undefined, // absolute unavailable
+      failMoveOnCall: 1, // the relative positioning move fails
+    });
+    const audit = dragAuditCollector();
+    await expect(
+      holdMouseDrag({
+        ...BASE_DRAG,
+        backend: fake.backend,
+        now: fake.now,
+        sleep: fake.sleep,
+        audit: audit.audit,
+      }),
+    ).rejects.toThrow(/positioning failed/);
+    expect(fake.log.some((entry) => entry.op === "buttonDown")).toBe(false);
+    expect(audit.entries.at(-1)).toMatchObject({ status: "failed", reason: "injection_failed" });
   });
 
   it("holds modifiers alongside the button and releases in reverse order", async () => {
@@ -245,7 +385,10 @@ describe("holdMouseDrag", () => {
       }),
     ).rejects.toThrow(/button injection failed/);
     expect(fake.log.filter((entry) => entry.op === "keyUp")).toHaveLength(1);
-    expect(fake.log.some((entry) => entry.op === "move" && entry.dx !== 100)).toBe(false);
+    // Cursor already at the start: no positioning or gesture movement at all.
+    expect(
+      fake.log.filter((entry) => entry.op === "moveRel" || entry.op === "moveAbs"),
+    ).toHaveLength(0);
     expect(audit.entries.at(-1)).toMatchObject({ status: "failed", reason: "injection_failed" });
   });
 
@@ -262,7 +405,8 @@ describe("holdMouseDrag", () => {
         audit: audit.audit,
       }),
     ).rejects.toThrow(/movement injection failed/);
-    // Positioning move (1) + first gesture move (2) succeed; call 3 fails.
+    // The first two gesture moves succeed; the third fails (cursor starts at
+    // the drag origin, so there is no positioning move).
     expect(fake.log.filter((entry) => entry.op === "buttonUp")).toHaveLength(1);
     expect(fake.log.filter((entry) => entry.op === "keyUp")).toHaveLength(1);
     expect(audit.entries.at(-1)).toMatchObject({ status: "failed", reason: "injection_failed" });
@@ -323,8 +467,10 @@ describe("holdMouseDrag", () => {
       sleep: fake.sleep,
     });
     expect(result.movesSent).toBe(0);
-    // Positioning move happens (cursor at 300,300 -> 200,200), no gesture moves.
-    expect(fake.log.filter((entry) => entry.op === "move")).toHaveLength(1);
+    // Positioning happens (cursor at 300,300 -> 200,200) via the absolute
+    // move; the zero travel produces no gesture moves.
+    expect(fake.log.filter((entry) => entry.op === "moveAbs")).toHaveLength(1);
+    expect(fake.log.filter((entry) => entry.op === "moveRel")).toHaveLength(0);
     expect(fake.log.some((entry) => entry.op === "buttonDown")).toBe(true);
     expect(fake.log.some((entry) => entry.op === "buttonUp")).toBe(true);
   });
@@ -451,12 +597,20 @@ describe("createWindowsKeyHoldBackend pointer surface", () => {
     expect(second).toBe(first);
     expect(typeof first.cursorPosition).toBe("function");
     expect(typeof first.mouseMoveRel).toBe("function");
+    expect(typeof first.mouseMoveAbs).toBe("function");
+    expect(typeof first.primaryMonitorSize).toBe("function");
     expect(typeof first.mouseButtonDown).toBe("function");
     expect(typeof first.mouseButtonUp).toBe("function");
     expect(typeof first.windowRect).toBe("function");
     expect(typeof first.clientOrigin).toBe("function");
     // user32 is resolved without throwing.
     expect(() => first.cursorPosition()).not.toThrow();
+    // The primary monitor size resolves in the same pixel space as the cursor.
+    const size = first.primaryMonitorSize();
+    expect(size !== undefined && size.width > 0 && size.height > 0).toBe(true);
+    // Out-of-primary absolute targets fail closed without injecting.
+    expect(first.mouseMoveAbs(-1, 0)).toBe(false);
+    expect(first.mouseMoveAbs(size?.width ?? 0, 0)).toBe(false);
     // An invalid handle fails closed (undefined), never throws into a gesture.
     expect(first.windowRect(0n)).toBeUndefined();
     expect(first.clientOrigin(0n)).toBeUndefined();

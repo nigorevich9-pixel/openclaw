@@ -76,7 +76,9 @@ export function prepareBuildTool(ctx: { agentId?: string; sessionKey?: string })
     ),
     execute: async (_id: string, params: Record<string, unknown>) => {
       const project = path.resolve(stringValue(params.projectPath) ?? "");
-      if (!underProjects(project)) return jsonResult({ ok: false, reason: "Invalid projectPath" });
+      if (!underProjects(project)) {
+        return jsonResult({ ok: false, reason: "Invalid projectPath" });
+      }
       const state = await loadState(project);
       if (
         ctx.agentId !== "developer" ||
@@ -89,7 +91,9 @@ export function prepareBuildTool(ctx: { agentId?: string; sessionKey?: string })
         });
       }
       const version = await projectVersionError(project);
-      if (version) return jsonResult({ ok: false, reason: version });
+      if (version) {
+        return jsonResult({ ok: false, reason: version });
+      }
       const criteria = await readFile(
         path.join(workflowDir(project), "ACCEPTANCE_CRITERIA.md"),
         "utf8",

@@ -1,12 +1,12 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
+import { qaBuildProblem } from "./advance-gates.js";
 import { reviewDeveloperRecovery } from "./developer-recovery.js";
 import { PINNED_EDITOR } from "./editor-version.js";
 import { approvedBuildReceipt } from "./finalization.js";
 import { collectFacts, loadState, runCommand, saveState, workflowDir } from "./io.js";
 import {
-  qaBuildProblem,
   workflowNextAction,
   workflowNextInstruction,
   type AdvanceFacts,

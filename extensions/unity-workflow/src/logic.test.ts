@@ -184,8 +184,9 @@ test("static QA can pass with one current screenshot, no score increment", () =>
 });
 test("clean compile clears stale nameless blocks", () => {
   let state = emptyState("game");
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < 5; i++) {
     state = noteFailure(state, { toolName: "exec", code: "CS0103" }).state;
+  }
   assert.equal(state.stage, "BLOCKED");
   assert.equal(clearAfterCompile(state).stage, "COMPILED");
   assert.deepEqual(clearAfterCompile(state).failures, []);

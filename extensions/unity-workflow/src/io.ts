@@ -96,7 +96,9 @@ function isTransientFsError(error: unknown): boolean {
 }
 
 function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function stateReadFailure(error: unknown, file: string): Error {

@@ -54,6 +54,7 @@ import { findRegisteredPlayerWindow } from "./src/player-window.js";
 import { isPaused, pauseAdmission, pausedProducts, productPaused } from "./src/product-pause.js";
 import { registerWorkflowPrompt } from "./src/prompt-context.js";
 import { recoverTool } from "./src/recover-tool.js";
+import { admittedSpawnScope, spawnGate, spawnScopeNote } from "./src/spawn-scope.js";
 import { studioPlatformTool } from "./src/studio-platform-tool.js";
 import {
   canPersist,
@@ -446,7 +447,8 @@ export default definePluginEntry({
               /* unknown status: keep binding and ask manager to inspect */
             }
           }
-          if (stateForSpawn?.stage === "BLOCKED") {
+          const spawnGateDecision = spawnGate(stateForSpawn, spawn.agentId, spawn.task);
+          if (spawnGateDecision?.kind === "blocked-stage") {
             return { block: true, blockReason: workflowNextInstruction(stateForSpawn) };
           }
           if (spawn.agentId === "qa" && !stateForSpawn?.buildVerified) {
@@ -456,17 +458,12 @@ export default definePluginEntry({
                 "BUILD_NOT_VERIFIED: Developer must register a verified build before independent QA.",
             };
           }
-          if (
-            spawn.agentId === "developer" &&
-            stateForSpawn?.buildVerified &&
-            !stateForSpawn.qaFailed
-          ) {
-            return {
-              block: true,
-              blockReason:
-                "Verified build exists; QA infrastructure failure is not a game defect. Do not rebuild. Resolve QA tooling or report BLOCKED.",
-            };
+          if (spawnGateDecision?.kind === "guard") {
+            return { block: true, blockReason: spawnGateDecision.reason };
           }
+          // Honest scope restriction for non-build runs admitted under the
+          // verified-build or QA-infrastructure guards (REL-3.1 guard-deadlock fix).
+          const admittedScope = admittedSpawnScope(stateForSpawn, spawn.agentId, spawn.task);
           const reason = spawnBlockReason(
             spawn.agentId,
             stateForSpawn?.stage,
@@ -521,6 +518,7 @@ export default definePluginEntry({
                 spawn.label === "studio-capability-qa"
                   ? "DIAGNOSTIC ONLY: report capability evidence to Manager; do not call workflow_advance or record a product verdict. Existing grant and build restrictions apply."
                   : "",
+                spawnScopeNote(admittedScope) ?? "",
                 spawn.agentId === "qa" && stateForSpawn?.lastEditorFrame
                   ? `Reference Game View for this build: ${path.resolve(spawnProject, stateForSpawn.lastEditorFrame)} (native size: ${stateForSpawn.editorViewport ?? "read PNG dimensions"}).`
                   : "",

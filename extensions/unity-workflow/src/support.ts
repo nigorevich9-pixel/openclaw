@@ -13,6 +13,7 @@ import {
   type WorkflowState,
 } from "./logic.js";
 import { productPaused } from "./product-pause.js";
+import { resolveLiveManagerDispatch } from "./session-dispatch.js";
 
 const PROJECTS_ROOT = path.resolve("D:\\Projects");
 type Api = Parameters<Parameters<typeof definePluginEntry>[0]["register"]>[0];
@@ -28,8 +29,22 @@ export async function wakeFor(
       ? state.developerSessionKey
       : target === "qa"
         ? state.qaSessionKey
-        : state.managerSessionKey;
-  const sessionKey = preferred ?? state.managerSessionKey;
+        : undefined;
+  // REL-3.1 stable IDs/sessions: manager dispatch resolves deterministically
+  // from recorded product state only. A missing, malformed or dead key is a
+  // fail-loud finding; there is no fallback to agent:main:main or a label
+  // heuristic, and message headers are never dispatch targets.
+  let sessionKey: string;
+  if (preferred) {
+    sessionKey = preferred;
+  } else {
+    const resolved = await resolveLiveManagerDispatch(api, state);
+    if (!resolved.ok) {
+      api.logger.error(`unity-workflow dispatch refused: ${resolved.finding}`);
+      return;
+    }
+    sessionKey = resolved.sessionKey;
+  }
   const direct =
     target === "developer"
       ? `QA failed ${state.projectPath}. ${reason} Inspect the fresh Player.log and diagnose the concrete cause before editing or rebuilding. Fix the game, commit, self-test interactive criteria on that HEAD, then build. Do not recreate the project.`

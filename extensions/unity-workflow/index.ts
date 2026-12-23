@@ -448,7 +448,7 @@ export default definePluginEntry({
             }
           }
           const spawnGateDecision = spawnGate(stateForSpawn, spawn.agentId, spawn.task);
-          if (spawnGateDecision?.kind === "blocked-stage") {
+          if (stateForSpawn && spawnGateDecision?.kind === "blocked-stage") {
             return { block: true, blockReason: workflowNextInstruction(stateForSpawn) };
           }
           if (spawn.agentId === "qa" && !stateForSpawn?.buildVerified) {

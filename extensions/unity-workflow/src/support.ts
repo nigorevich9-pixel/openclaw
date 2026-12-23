@@ -55,11 +55,15 @@ export async function wake(
   }
   try {
     const project = await projectForSession(sessionKey);
-    if (project && (await productPaused(project))) return false;
+    if (project && (await productPaused(project))) {
+      return false;
+    }
     // Internal continuation of an existing authorized session, not a new automation.
     // Steering can reach a running Manager without waiting for the child to finish.
     const steered = await api.session.workflow.steerActiveRun({ sessionKey, text: message });
-    if (steered.steered) return true;
+    if (steered.steered) {
+      return true;
+    }
     const target = await api.runtime.system.captureSessionEventTarget(agentId, sessionKey);
     const receipt = api.runtime.system.enqueueSessionEvent(message, {
       agentId,
@@ -76,7 +80,9 @@ export async function wake(
       })
       .catch((error) => api.logger.warn(`unity-workflow wake settlement failed: ${String(error)}`));
     const accepted = await receipt.accepted;
-    if (!accepted.ok) api.logger.warn(`unity-workflow wake rejected: ${accepted.error}`);
+    if (!accepted.ok) {
+      api.logger.warn(`unity-workflow wake rejected: ${accepted.error}`);
+    }
     return accepted.ok;
   } catch (error) {
     api.logger.warn(`unity-workflow wake failed: ${String(error)}`);
@@ -112,7 +118,9 @@ function assignmentRoot(message: string): string | undefined {
   const source = explicit ? message.slice(explicit.index + explicit[0].length) : message;
   const candidates = new Set<string>();
   for (const match of source.matchAll(pathToken)) {
-    if (explicit && match.index !== 0) return undefined;
+    if (explicit && match.index !== 0) {
+      return undefined;
+    }
     const context =
       source
         .slice(0, match.index)
@@ -120,7 +128,9 @@ function assignmentRoot(message: string): string | undefined {
         .at(-1) ?? "";
     const value = match[1] ?? match[2] ?? match[3]!.replace(/[),.;]+$/, "");
     const root = productRoot(value);
-    if (explicit) return root;
+    if (explicit) {
+      return root;
+    }
     if (root && !/(?:\bassets(?:Dir)?\b|ассет[а-яё]*)[^:\\/]{0,40}:?\s*$/iu.test(context)) {
       candidates.add(root);
     }
@@ -133,17 +143,22 @@ export function criteriaProductRoot(
   params: Record<string, unknown>,
 ): string | undefined {
   const action = tool === "dispatch_action" ? stringValue(params.id)?.split(/[:/]/).at(-1) : tool;
-  if (action !== "write") return undefined;
+  if (action !== "write") {
+    return undefined;
+  }
   const file = stringValue(
     params.path ?? params.file_path ?? nested(params, "path") ?? nested(params, "file_path"),
   );
-  if (!file || !path.isAbsolute(file)) return undefined;
+  if (!file || !path.isAbsolute(file)) {
+    return undefined;
+  }
   const dir = path.dirname(path.resolve(file));
   if (
     path.basename(file).toLowerCase() !== "acceptance_criteria.md" ||
     path.dirname(dir).toLowerCase() !== path.join(PROJECTS_ROOT, ".unity-workflows").toLowerCase()
-  )
+  ) {
     return undefined;
+  }
   return productRoot(path.join(PROJECTS_ROOT, path.basename(dir)));
 }
 
@@ -189,12 +204,18 @@ export async function resolveProject(
   const requestedPath = stringValue(params.path) ?? stringValue(nested(params, "path"));
   if (requestedPath && path.isAbsolute(requestedPath)) {
     const enclosing = await enclosingUnityProject(requestedPath);
-    if (enclosing) return enclosing;
+    if (enclosing) {
+      return enclosing;
+    }
   }
   if (spawned?.task) {
     const found = assignmentRoot(spawned.task);
-    if (found && (await canPersist(found))) return found;
-    if (bound) return bound;
+    if (found && (await canPersist(found))) {
+      return found;
+    }
+    if (bound) {
+      return bound;
+    }
   }
   return bound;
 }
@@ -402,17 +423,26 @@ export function isDeferredToolResult(value: unknown): boolean {
       return false;
     }
   }
-  if (!value || typeof value !== "object") return false;
+  if (!value || typeof value !== "object") {
+    return false;
+  }
   const record = value as Record<string, unknown>;
-  if (record.tool && typeof record.tool === "object" && "result" in record) return true;
-  if (Array.isArray(record.content))
+  if (record.tool && typeof record.tool === "object" && "result" in record) {
+    return true;
+  }
+  if (Array.isArray(record.content)) {
     return record.content.some((part) => isDeferredToolResult(part?.text));
+  }
   return false;
 }
 
 export function textOf(result: unknown): string {
-  if (typeof result === "string") return result;
-  if (!result || typeof result !== "object") return "";
+  if (typeof result === "string") {
+    return result;
+  }
+  if (!result || typeof result !== "object") {
+    return "";
+  }
   const value = result as Record<string, unknown>;
   if (typeof value.content === "string") {
     return value.content;
@@ -421,7 +451,9 @@ export function textOf(result: unknown): string {
     const text = value.content
       .map((part) => {
         const raw = (part as Record<string, unknown>)?.text;
-        if (typeof raw !== "string") return "";
+        if (typeof raw !== "string") {
+          return "";
+        }
         try {
           return textOf(JSON.parse(raw)) || raw;
         } catch {
@@ -429,9 +461,13 @@ export function textOf(result: unknown): string {
         }
       })
       .join("\n");
-    if (text.trim()) return text.slice(0, 12000);
+    if (text.trim()) {
+      return text.slice(0, 12000);
+    }
   }
-  if (value.result && typeof value.result === "object") return textOf(value.result);
+  if (value.result && typeof value.result === "object") {
+    return textOf(value.result);
+  }
   try {
     // Historical state must not supply diagnostics for the current tool call.
     // Preserve the full state in the agent's original reply.
@@ -485,19 +521,21 @@ export function versionFailure(reason: string | undefined) {
 }
 
 export function jsonResult(payload: unknown) {
-  if (payload && typeof payload === "object" && "ok" in payload && payload.ok === false) {
-    const failure = observeFailure("tool", textOf(payload));
-    if (failure)
-      payload = {
-        ...payload,
+  let output = payload;
+  if (output && typeof output === "object" && "ok" in output && output.ok === false) {
+    const failure = observeFailure("tool", textOf(output));
+    if (failure) {
+      output = {
+        ...output,
         errorCode: failure.code,
         hint: failureHint(failure.code),
         maxAttempts: LOOP_LIMIT,
       };
+    }
   }
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(payload) }],
-    details: payload,
+    content: [{ type: "text" as const, text: JSON.stringify(output) }],
+    details: output,
   };
 }
 

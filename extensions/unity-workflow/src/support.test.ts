@@ -135,7 +135,9 @@ test("pins the requested Unity product before project creation instead of derivi
 });
 
 test("asset paths cannot bind a Unity session; the chosen criteria folder binds the pending product", () => {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32") {
+    return;
+  }
   const assets = "D:/Projects/assets";
   const game = "D:/Projects/Night Roadmap";
   assert.equal(requestedUnityRoot({ prompt: "Unity assets at `" + assets + "`." }), undefined);

@@ -41,9 +41,12 @@ test("inspect checks live Unity source and EXE independently of recovery and QA 
     exeSha256: await sha256File(buildPath),
   };
   await saveState(state);
-  const inspect = async () =>
-    JSON.parse((await inspectTool().execute("inspect", { projectPath })).content[0].text)
-      .buildCompatibility;
+  const inspect = async () => {
+    const result = await inspectTool().execute("inspect", { projectPath });
+    const text = result.content[0]?.text;
+    assert.ok(text);
+    return JSON.parse(text).buildCompatibility;
+  };
   const first = await inspect();
   assert.equal(first.compatible, true);
   assert.equal(first.eligibleForQA, false);

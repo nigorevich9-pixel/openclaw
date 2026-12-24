@@ -275,7 +275,7 @@ describe("holdMouseDrag", () => {
       sleep: fake.sleep,
     });
     const first = fake.log[0];
-    expect(first.op).toBe("keyDown"); // alt (0xa4) held before the button.
+    expect(first?.op).toBe("keyDown"); // alt (0xa4) held before the button.
     expect(fake.log[1]).toEqual({ op: "buttonDown", button: "left" });
     const last = fake.log[fake.log.length - 1];
     expect(last).toEqual({ op: "keyUp", vk: 0xa4 }); // modifier released after the button.

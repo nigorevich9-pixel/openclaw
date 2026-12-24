@@ -194,8 +194,10 @@ test("wakeFor refuses a dead manager key with a fail-loud finding and wakes noth
     `sourceSession=${HEADER_KEY} dispatch here`,
   );
   assert.equal(errors.length, 1);
-  assert.match(errors[0], /dispatch refused/);
-  assert.ok(errors[0].includes(DEAD_KEY));
+  const firstError = errors[0];
+  assert.ok(firstError);
+  assert.match(firstError, /dispatch refused/);
+  assert.ok(firstError.includes(DEAD_KEY));
   assert.equal(steeredKeys.length, 0);
   assert.equal(enqueued.length, 0);
 });
@@ -224,6 +226,8 @@ test("an unbound developer wakes the live manager with a spawn instruction", asy
   await wakeFor(api, stateWith({ managerSessionKey: LIVE_KEY }), "developer", "QA failed");
   assert.deepEqual(steeredKeys, [LIVE_KEY]);
   assert.equal(enqueued.length, 1);
-  assert.equal(enqueued[0].sessionKey, LIVE_KEY);
-  assert.match(enqueued[0].message, /Spawn agentId "developer"/);
+  const firstEnqueued = enqueued[0];
+  assert.ok(firstEnqueued);
+  assert.equal(firstEnqueued.sessionKey, LIVE_KEY);
+  assert.match(firstEnqueued.message, /Spawn agentId "developer"/);
 });

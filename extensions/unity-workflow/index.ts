@@ -1,4 +1,4 @@
-import { appendFile, readFile } from "node:fs/promises";
+import { appendFile } from "node:fs/promises";
 import path from "node:path";
 import { registerGameWindowSubjectResolver } from "openclaw/plugin-sdk/computer-use";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -7,7 +7,6 @@ import { buildWindowsTool } from "./src/build-windows.js";
 import { prepareDesktopExec } from "./src/desktop-win.js";
 import { isUnityReadinessProbe, nodeShellProblem } from "./src/desktop.js";
 import {
-  developerRecoveryContext,
   reconcileChildList,
   terminalDeveloper,
   terminalQa,
@@ -18,7 +17,6 @@ import {
   explicitEditorVersionError,
   projectVersionError,
 } from "./src/editor-version.js";
-import { hasVisualCriteria } from "./src/evidence.js";
 import { failureHint, immediateBlockReason, observeFailure } from "./src/failure-policy.js";
 import {
   blockUnresolvedManager,
@@ -38,7 +36,7 @@ import {
   workflowDir,
 } from "./src/io.js";
 import { knowledgeSearchTool } from "./src/knowledge-search.js";
-import { developerRecipePointers, knowledgeAdvice } from "./src/knowledge.js";
+import { knowledgeAdvice } from "./src/knowledge.js";
 import {
   clearFixedBlocks,
   clearAfterCompile,
@@ -54,6 +52,8 @@ import { findRegisteredPlayerWindow } from "./src/player-window.js";
 import { isPaused, pauseAdmission, pausedProducts, productPaused } from "./src/product-pause.js";
 import { registerWorkflowPrompt } from "./src/prompt-context.js";
 import { recoverTool } from "./src/recover-tool.js";
+import { admittedSpawnScope, spawnGate } from "./src/spawn-scope.js";
+import { spawnTaskDecision } from "./src/spawn-task-context.js";
 import { studioPlatformTool } from "./src/studio-platform-tool.js";
 import {
   canPersist,
@@ -61,7 +61,6 @@ import {
   isDeferredToolResult,
   mtimesFor,
   parseCompile,
-  prepareSpawnTask,
   resolveProject,
   criteriaProductRoot,
   shellCommand,
@@ -106,7 +105,9 @@ export default definePluginEntry({
 
     api.on("subagent_spawned", async (event, ctx) => {
       const projectPath = await projectForSession(ctx.requesterSessionKey);
-      if (!projectPath || !["developer", "qa"].includes(event.agentId)) return;
+      if (!projectPath || !["developer", "qa"].includes(event.agentId)) {
+        return;
+      }
       await bindSession(event.childSessionKey, projectPath, event.agentId as "developer" | "qa");
       await appendFile(
         path.join(workflowDir(projectPath), "AGENT_RUNS.md"),
@@ -132,7 +133,9 @@ export default definePluginEntry({
     });
     api.on("subagent_ended", async (event) => {
       const projectPath = await projectForSession(event.targetSessionKey);
-      if (!projectPath) return;
+      if (!projectPath) {
+        return;
+      }
       const state = await loadState(projectPath);
       const released = terminalDeveloper(
         state,
@@ -172,7 +175,9 @@ export default definePluginEntry({
       if (!project) {
         return;
       }
-      if (await productPaused(project)) return;
+      if (await productPaused(project)) {
+        return;
+      }
       const state = await loadState(project);
       if (ctx.agentId === "developer") {
         if (state.developerSessionKey !== (event.sessionKey ?? ctx.sessionKey)) {
@@ -258,27 +263,38 @@ export default definePluginEntry({
         !ctx.sessionKey ||
         !boundSessions.has(ctx.sessionKey) ||
         !["main", "developer", "qa"].includes(ctx.agentId ?? "")
-      )
+      ) {
         return;
+      }
       if (
         !/^(exec|process|dispatch_action|unity_.*|computer|sessions_spawn)$/.test(
           event.toolName ?? "",
         )
-      )
+      ) {
         return;
+      }
       const message = event.message;
-      if (message.role !== "toolResult" || !Array.isArray(message.content)) return;
+      if (message.role !== "toolResult" || !Array.isArray(message.content)) {
+        return;
+      }
       const text = textOf(message);
       const failure = observeFailure(event.toolName ?? "tool", text);
-      if (text.includes("Unity KB automatic retrieval")) return;
+      if (text.includes("Unity KB automatic retrieval")) {
+        return;
+      }
       const advice =
         failure || message.isError ? knowledgeAdvice((failure?.code ?? "") + "\n" + text) : "";
-      if (!failure && !advice) return;
-      if (advice)
+      if (!failure && !advice) {
+        return;
+      }
+      if (advice) {
         api.logger.info(
           `unity-workflow KB auto-retrieval: ${failure?.code ?? "tool error"}; ${advice.match(/^Source: .+$/gm)?.join(", ")}`,
         );
-      if (!advice && (text.includes("Unity recovery hint:") || text.includes('"hint":'))) return;
+      }
+      if (!advice && (text.includes("Unity recovery hint:") || text.includes('"hint":'))) {
+        return;
+      }
       return {
         message: {
           ...message,
@@ -299,12 +315,7 @@ export default definePluginEntry({
       try {
         let assigned = await projectForSession(ctx.sessionKey);
         const command = commandOf(event.toolName, event.params);
-        const candidate = await resolveProject(
-          event.toolName,
-          event.params,
-          command,
-          ctx.sessionKey,
-        );
+        const candidate = await resolveProject(event.toolName, event.params, ctx.sessionKey);
         try {
           const paused = await pausedProducts();
           const reason = await pauseAdmission({
@@ -314,15 +325,21 @@ export default definePluginEntry({
             paused,
             lookup: projectForSession,
           });
-          if (reason) return { block: true, blockReason: reason };
-          if (isPaused(assigned, paused) || isPaused(candidate, paused)) return;
+          if (reason) {
+            return { block: true, blockReason: reason };
+          }
+          if (isPaused(assigned, paused) || isPaused(candidate, paused)) {
+            return;
+          }
         } catch (error) {
           return { block: true, blockReason: `Cannot verify product pause: ${String(error)}` };
         }
         if (ctx.agentId === "main") {
           if (!assigned && ctx.sessionKey) {
             assigned = criteriaProductRoot(event.toolName, event.params);
-            if (assigned) await bindSession(ctx.sessionKey, assigned, "manager");
+            if (assigned) {
+              await bindSession(ctx.sessionKey, assigned, "manager");
+            }
           }
           const managerState = assigned ? await loadState(assigned) : undefined;
           const reason =
@@ -335,7 +352,9 @@ export default definePluginEntry({
                 managerWaitNotified,
                 Date.now(),
               ));
-          if (reason) return { block: true, blockReason: reason };
+          if (reason) {
+            return { block: true, blockReason: reason };
+          }
         }
         const shell = shellCommand(event.toolName, event.params);
         if (shell) {
@@ -367,7 +386,9 @@ export default definePluginEntry({
           (await canPersist(located))
         ) {
           const reason = await projectVersionError(located);
-          if (reason) return { block: true, blockReason: reason };
+          if (reason) {
+            return { block: true, blockReason: reason };
+          }
         }
         const desktop = await prepareDesktopExec(
           shell,
@@ -376,7 +397,9 @@ export default definePluginEntry({
           Boolean(assigned && ctx.agentId === "developer"),
           async () => (await api.runtime.nodes.list({ connected: true })).nodes,
         );
-        if (desktop.blockReason) return { block: true, blockReason: desktop.blockReason };
+        if (desktop.blockReason) {
+          return { block: true, blockReason: desktop.blockReason };
+        }
         const allow = () => (desktop.params ? { params: desktop.params } : undefined);
         const projectPath = located && (await canPersist(located)) ? located : undefined;
         if (projectPath && ctx.sessionKey && !assigned) {
@@ -446,7 +469,8 @@ export default definePluginEntry({
               /* unknown status: keep binding and ask manager to inspect */
             }
           }
-          if (stateForSpawn?.stage === "BLOCKED") {
+          const spawnGateDecision = spawnGate(stateForSpawn, spawn.agentId, spawn.task);
+          if (stateForSpawn && spawnGateDecision?.kind === "blocked-stage") {
             return { block: true, blockReason: workflowNextInstruction(stateForSpawn) };
           }
           if (spawn.agentId === "qa" && !stateForSpawn?.buildVerified) {
@@ -456,17 +480,12 @@ export default definePluginEntry({
                 "BUILD_NOT_VERIFIED: Developer must register a verified build before independent QA.",
             };
           }
-          if (
-            spawn.agentId === "developer" &&
-            stateForSpawn?.buildVerified &&
-            !stateForSpawn.qaFailed
-          ) {
-            return {
-              block: true,
-              blockReason:
-                "Verified build exists; QA infrastructure failure is not a game defect. Do not rebuild. Resolve QA tooling or report BLOCKED.",
-            };
+          if (spawnGateDecision?.kind === "guard") {
+            return { block: true, blockReason: spawnGateDecision.reason };
           }
+          // Honest scope restriction for non-build runs admitted under the
+          // verified-build or QA-infrastructure guards (REL-3.1 guard-deadlock fix).
+          const admittedScope = admittedSpawnScope(stateForSpawn, spawn.agentId, spawn.task);
           const reason = spawnBlockReason(
             spawn.agentId,
             stateForSpawn?.stage,
@@ -502,59 +521,22 @@ export default definePluginEntry({
             };
           }
           if (spawnProject && spawn.task && ["developer", "qa"].includes(spawn.agentId ?? "")) {
-            const docs = workflowDir(spawnProject);
-            const context = `Assigned product root: ${spawnProject}. Developer owns physical project initialization if absent (unity_create_project with exact name and parent). Studio is instructions only. Read ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} and ${path.join(docs, "TASK_PROGRESS.md")}; inspect existing work first. ${spawn.agentId === "qa" ? `Test exact recorded build ${stateForSpawn?.buildPath ?? "none"} (buildId ${stateForSpawn?.buildId ?? "none"}); on FAIL call workflow_advance stage QA_FAILED with buildId, defect and playerLog (fresh error excerpt or explicit reason unavailable).` : stateForSpawn?.qaFailed ? "Read the fresh QA Player.log and diagnose the concrete cause before rebuilding." : ""}`;
-            const criteria = await readFile(
-              path.join(docs, "ACCEPTANCE_CRITERIA.md"),
-              "utf8",
-            ).catch(() => "");
-            if (!criteria.trim()) {
-              return {
-                block: true,
-                blockReason: `Write ${path.join(docs, "ACCEPTANCE_CRITERIA.md")} before spawning. Then sessions_spawn ${JSON.stringify({ agentId: spawn.agentId, mode: "run", task: "Implement or verify the assigned acceptance criteria" })}.`,
-              };
+            const decision = await spawnTaskDecision({
+              spawnProject,
+              agentId: spawn.agentId ?? "",
+              label: spawn.label,
+              task: spawn.task,
+              toolName: event.toolName,
+              params: event.params as Record<string, unknown>,
+              state: stateForSpawn,
+              admittedScope,
+            });
+            if (decision && "block" in decision) {
+              return { block: true, blockReason: decision.blockReason };
             }
-            const task = prepareSpawnTask(
-              spawn.task,
-              [
-                context,
-                spawn.label === "studio-capability-qa"
-                  ? "DIAGNOSTIC ONLY: report capability evidence to Manager; do not call workflow_advance or record a product verdict. Existing grant and build restrictions apply."
-                  : "",
-                spawn.agentId === "qa" && stateForSpawn?.lastEditorFrame
-                  ? `Reference Game View for this build: ${path.resolve(spawnProject, stateForSpawn.lastEditorFrame)} (native size: ${stateForSpawn.editorViewport ?? "read PNG dimensions"}).`
-                  : "",
-                stateForSpawn?.managerRecovery?.checkpoint === stateForSpawn?.stage &&
-                stateForSpawn?.managerRecovery?.attempts.at(-1)
-                  ? `Manager recovery plan: ${JSON.stringify(stateForSpawn.managerRecovery.attempts.at(-1))}. Follow this changed strategy; do not repeat the prior failure.`
-                  : "",
-                spawn.agentId === "developer"
-                  ? developerRecipePointers(stateForSpawn, hasVisualCriteria(criteria))
-                  : "",
-                spawn.agentId === "developer"
-                  ? "Use the acceptance viewport (default 1280x720). Set a fixed Game View and matching standalone PlayerSettings window size before building. Check the actual Game View pixel dimensions, save an unscaled PNG. For a returned visual defect, also launch the rebuilt EXE at that viewport and check the reported region before handing it to independent QA. At each visual check record workflow_advance EDITOR_VERIFIED with scenePath and screenshotPath. For an incomplete frame send passed=false and defect immediately. On success describe every visible criterion in visualEvidence."
-                  : "Read D:/Projects/unity-game-studio/workflows/windows-game-qa/SKILL.md. Use its repo launcher with -ReferenceFrame set to the absolute verified Game View PNG when available. After a successful verdict stop your player and run the documented project-specific Editor cleanup. Launch with -OutDir <project>/Logs/QA. For static criteria use only launcher and view_image; no computer or file.fetch needed. For interactive criteria the owner game-window grant allows computer list_windows, bring_to_front, get_window_state, left_click, right_click, left_click_drag, type, and key on the registered player window only. right_click and left_click_drag do not hold a button. Check the current node capability and owner grant before using sustained input. Unsupported or denied input is BLOCKED, not a product defect. Launch before checking focus. Focus that windowRef and inspect a fresh observation before input. Never close unrelated windows. After splash use -Action capture -ManifestPath on the same node, inspect returned PNG; submit its path as beforeScreenshot (not the sidecar). On tooling failure report BLOCKED, not QA_FAILED.",
-                "For interactive criteria, record EDITOR_VERIFIED on committed source with scenePath, screenshotPath, beforeScreenshot, afterScreenshot and interactionEvidence before build. QA report exact buildId; use stage QA_FAILED for a negative verdict. Consult the shared KB before implementation and record hypotheses and results.",
-                spawn.agentId === "developer" ? developerRecoveryContext(stateForSpawn) : "",
-                spawn.agentId === "developer"
-                  ? `For prior attempts read ${path.join(docs, "RECOVERY_HISTORY.md")} if needed.`
-                  : "",
-              ]
-                .filter(Boolean)
-                .join("\n"),
-            );
-            if (event.toolName === "sessions_spawn") {
-              const { message: _message, ...params } = event.params;
-              return { params: { ...params, task } };
+            if (decision && "params" in decision) {
+              return { params: decision.params };
             }
-            const key = event.params.args ? "args" : "arguments";
-            const { message: _message, ...args } = event.params[key] as Record<string, unknown>;
-            return {
-              params: {
-                ...event.params,
-                [key]: { ...args, task },
-              },
-            };
           }
         }
         if (!projectPath) {
@@ -581,7 +563,7 @@ export default definePluginEntry({
           `unity-workflow before_tool_call: ${error instanceof Error ? error.message : "unknown"}`,
         );
       }
-      return;
+      return undefined;
     });
 
     api.on("after_tool_call", async (event, ctx) => {
@@ -597,7 +579,7 @@ export default definePluginEntry({
         }
       }
       const command = commandOf(event.toolName, event.params);
-      const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
+      const located = await resolveProject(event.toolName, event.params, ctx.sessionKey);
       const projectPath =
         located && (await canPersist(located)) ? located : await projectForSession(ctx.sessionKey);
       if (
@@ -616,7 +598,9 @@ export default definePluginEntry({
       ) {
         const state = await loadState(projectPath);
         const released = reconcileChildList(state, event.result);
-        if (released) await saveState(released);
+        if (released) {
+          await saveState(released);
+        }
       }
       const text = `${textOf(event.result)}\n${event.error ?? ""}`;
       if (
@@ -650,8 +634,9 @@ export default definePluginEntry({
         !/\bunity(?:\.exe)?\b.*(?:command|recompile|build run|script eval|test run|projects create)/i.test(
           executedShell,
         )
-      )
+      ) {
         return;
+      }
       if (
         !executedShell &&
         !/^(unity_execute_script|unity_build_windows|unity_create_project)$/.test(event.toolName) &&
@@ -661,8 +646,9 @@ export default definePluginEntry({
             stringValue(event.params.id) ?? "",
           )
         )
-      )
+      ) {
         return;
+      }
       if (
         /script recompile_status/i.test(executedShell ?? command) &&
         !event.error &&
@@ -673,7 +659,9 @@ export default definePluginEntry({
         );
         return;
       }
-      if (event.toolName === "dispatch_action" && isDeferredToolResult(event.result)) return;
+      if (event.toolName === "dispatch_action" && isDeferredToolResult(event.result)) {
+        return;
+      }
       const failure = observeFailure(
         executedShell ? "exec" : event.toolName,
         text,
@@ -686,9 +674,13 @@ export default definePluginEntry({
       const callId = event.toolCallId ?? ctx.toolCallId;
       if (callId) {
         const key = `${ctx.sessionKey ?? ""}:${event.runId ?? ctx.runId ?? ""}:${callId}:${failure.code}`;
-        if (countedCalls.has(key)) return;
+        if (countedCalls.has(key)) {
+          return;
+        }
         countedCalls.add(key);
-        if (countedCalls.size > 2048) countedCalls.delete(countedCalls.values().next().value!);
+        if (countedCalls.size > 2048) {
+          countedCalls.delete(countedCalls.values().next().value!);
+        }
       }
       const file = failure.file ? path.join(projectPath, failure.file) : undefined;
       const noted = noteFailure(

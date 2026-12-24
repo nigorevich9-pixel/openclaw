@@ -131,6 +131,100 @@ function prepareComputerArguments(args: unknown): unknown {
   return prepared;
 }
 
+function commonPrefixLength(a: string, b: string): number {
+  const max = Math.min(a.length, b.length);
+  let index = 0;
+  while (index < max && a[index] === b[index]) {
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * Suggests the declared parameter name a confabulated key most likely meant.
+ * Confabulated names share a long prefix with the real name (windowRefLocal ->
+ * windowRef, durationSeconds -> duration); unrelated names get no suggestion.
+ */
+function closestDeclaredParameterName(
+  name: string,
+  declared: ReadonlySet<string>,
+): string | undefined {
+  const lowered = name.toLowerCase();
+  let best: string | undefined;
+  let bestScore = 0;
+  for (const candidate of declared) {
+    const score = commonPrefixLength(lowered, candidate.toLowerCase());
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+  return bestScore >= 4 ? best : undefined;
+}
+
+/**
+ * Fallback for confabulated names the prefix heuristic cannot match (short
+ * names like `key`, or semantic renames): suggests the unique declared
+ * parameter whose description mentions the name as a whole word. Ambiguous or
+ * absent mentions yield no suggestion. Derived from the declared schema,
+ * never a hardcoded mapping.
+ */
+function descriptionMentionedParameterName(
+  name: string,
+  descriptions: ReadonlyMap<string, string>,
+): string | undefined {
+  const token = name.toLowerCase();
+  if (token.length < 2) {
+    return undefined;
+  }
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`\\b${escaped}\\b`, "i");
+  let best: string | undefined;
+  for (const [candidate, description] of descriptions) {
+    if (pattern.test(description)) {
+      if (best !== undefined) {
+        return undefined;
+      }
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function declaredParameterDescriptionIndex(schema: unknown): Map<string, string> {
+  const index = new Map<string, string>();
+  const properties = (schema as { properties?: Record<string, unknown> }).properties;
+  if (!properties) {
+    return index;
+  }
+  for (const [name, spec] of Object.entries(properties)) {
+    const description = (spec as { description?: unknown }).description;
+    if (typeof description === "string" && description.trim()) {
+      index.set(name, description);
+    }
+  }
+  return index;
+}
+
+function unknownParameterMessage(
+  params: Record<string, unknown>,
+  declared: ReadonlySet<string>,
+  descriptions: ReadonlyMap<string, string>,
+): string | undefined {
+  const unknown = Object.keys(params).filter((key) => !declared.has(key));
+  if (unknown.length === 0) {
+    return undefined;
+  }
+  return unknown
+    .map((key) => {
+      const closest =
+        closestDeclaredParameterName(key, declared) ??
+        descriptionMentionedParameterName(key, descriptions);
+      return closest ? `unknown parameter ${key}; expected ${closest}` : `unknown parameter ${key}`;
+    })
+    .join("; ");
+}
+
 function listedGameWindows(details: ComputerActResult["details"]): ListedGameWindow[] {
   const windows = details && Array.isArray(details.windows) ? details.windows : [];
   return windows.flatMap((entry) => {
@@ -206,6 +300,25 @@ export function createComputerTool(options?: {
     ),
     grantedTargetScope,
   );
+  // Fail-fast parameter strictness (ticket 6e7581271d72e573): harness schema
+  // validation silently drops unknown properties, so a confabulated parameter
+  // name (windowRefLocal instead of windowRef) otherwise surfaces only as a
+  // confusing missing-parameter refusal after repeated retries. Allowed names
+  // derive from the declared schema properties, never a hardcoded list.
+  const declaredParameterNames = new Set<string>([
+    ...Object.keys((parameterSchema as { properties?: Record<string, unknown> }).properties ?? {}),
+    // Routing and gateway parameters the tool code reads regardless of target
+    // scope. Session scope omits them from the advertised schema while the code
+    // still accepts them (prepareComputerArguments trims the selectors;
+    // readGatewayCallOptions and target resolution read the rest).
+    "target",
+    "node",
+    "environmentId",
+    "gatewayUrl",
+    "gatewayToken",
+    "timeoutMs",
+  ]);
+  const declaredParameterDescriptions = declaredParameterDescriptionIndex(parameterSchema);
   let capabilityNotice: string | undefined;
   let grantedWindow: { ref: string; key: string } | undefined;
   let activeSubject: GameWindowSubject | undefined;
@@ -214,7 +327,11 @@ export function createComputerTool(options?: {
       kind: "gated",
       reason: code,
     });
-  const prepareGrantedCall = async (params: Record<string, unknown>, action: string) => {
+  const prepareGrantedCall = async (
+    params: Record<string, unknown>,
+    action: string,
+    receivedCallKeys: readonly string[],
+  ) => {
     if (!gameWindow) {
       return undefined;
     }
@@ -265,9 +382,17 @@ export function createComputerTool(options?: {
     }
     const windowRef = readToolStringParam(params, "windowRef");
     if (!grantedWindow || windowRef !== grantedWindow.ref) {
+      // Echo the expected and received parameter keys so a wrong or confabulated
+      // parameter name self-corrects in one round instead of burning retries
+      // (ticket 6e7581271d72e573). receivedCallKeys reflects the model's original
+      // call, before this grant path injects target/node.
+      const receivedKeys = receivedCallKeys.toSorted();
+      const expectation = grantedWindow?.ref
+        ? `Expected the windowRef returned by list_windows; received call keys: ${receivedKeys.join(", ") || "(none)"}.`
+        : `No registered window bound yet; call list_windows first; received call keys: ${receivedKeys.join(", ") || "(none)"}.`;
       return refuseGameWindow(
         "QA_GAME_WINDOW_MISMATCH",
-        "list_windows first and use only the windowRef it returned for the registered build.",
+        `list_windows first and use only the windowRef it returned for the registered build. ${expectation}`,
       );
     }
     return undefined;
@@ -411,10 +536,31 @@ export function createComputerTool(options?: {
       serialize(async () => {
         signal?.throwIfAborted();
         const params = prepareComputerArguments(args) as Record<string, unknown>;
+        if (isRecord(params)) {
+          const unknownMessage = unknownParameterMessage(
+            params,
+            declaredParameterNames,
+            declaredParameterDescriptions,
+          );
+          if (unknownMessage) {
+            return markToolExecutionRefused(
+              jsonResult({
+                status: "refused",
+                code: "UNKNOWN_PARAMETER",
+                message: unknownMessage,
+              }),
+              { kind: "gated", reason: "unknown_parameter" },
+            );
+          }
+        }
         const action = readToolStringParam(params, "action", {
           required: true,
         }) as ComputerToolAction;
-        const grantedRefusal = await prepareGrantedCall(params, action);
+        const grantedRefusal = await prepareGrantedCall(
+          params,
+          action,
+          isRecord(args) ? Object.keys(args) : [],
+        );
         if (grantedRefusal) {
           return grantedRefusal;
         }

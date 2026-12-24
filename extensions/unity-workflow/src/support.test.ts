@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import { observeFailure } from "./failure-policy.ts";
 import {
   criteriaProductRoot,
+  resolveProject,
   wake,
   isDeferredToolResult,
   jsonResult,
@@ -133,7 +135,9 @@ test("pins the requested Unity product before project creation instead of derivi
 });
 
 test("asset paths cannot bind a Unity session; the chosen criteria folder binds the pending product", () => {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32") {
+    return;
+  }
   const assets = "D:/Projects/assets";
   const game = "D:/Projects/Night Roadmap";
   assert.equal(requestedUnityRoot({ prompt: "Unity assets at `" + assets + "`." }), undefined);
@@ -195,4 +199,42 @@ test("watchdog steers an active manager, otherwise admits a normal session event
   active = false;
   assert.equal(await wake(api, "agent:main:dashboard:test", "watchdog"), true);
   assert.deepEqual(calls, ["steer", "steer", "capture", "enqueue"]);
+});
+
+test("resolveProject parses project-root switches only from real shell commands", async () => {
+  // Reproduction (REL-3.1 #3): a `-ProjectPath <value>` token inside free-form
+  // tool text must never be parsed as a project-root switch, or ordinary
+  // manager messages/reports get falsely blocked against a foreign root.
+  assert.equal(
+    await resolveProject(
+      "sessions_send",
+      { message: "report: the build used -ProjectPath D:\\Projects\\foreign-root yesterday" },
+      undefined,
+    ),
+    undefined,
+  );
+  assert.equal(
+    await resolveProject(
+      "dispatch_action",
+      {
+        id: "unity:workflow_inspect",
+        args: { note: "see --project-path D:\\Projects\\foreign-root for context" },
+      },
+      undefined,
+    ),
+    undefined,
+  );
+  // Real shell commands keep the protection for foreign project roots.
+  const fromExec = await resolveProject(
+    "exec",
+    { command: "tools\\cli.exe --project-path rel\\target-project run" },
+    undefined,
+  );
+  assert.equal(fromExec, path.resolve(process.cwd(), "rel\\target-project"));
+  const fromDispatchedExec = await resolveProject(
+    "dispatch_action",
+    { id: "node:exec", args: { command: "cli -ProjectPath rel\\other-project" } },
+    undefined,
+  );
+  assert.equal(fromDispatchedExec, path.resolve(process.cwd(), "rel\\other-project"));
 });

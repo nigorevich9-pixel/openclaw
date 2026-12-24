@@ -1,7 +1,16 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { emptyState, type AdvanceFacts, type WorkflowState } from "./logic.js";
 
@@ -71,31 +80,107 @@ export function statePath(projectPath: string): string {
   return path.join(workflowDir(projectPath), "unity-workflow.json");
 }
 
-export async function loadState(projectPath: string): Promise<WorkflowState> {
-  try {
-    const raw = await readFile(statePath(projectPath), "utf8").catch(async (error: unknown) => {
-      // Existing products retain their last accepted state until next normal write; never modify old receipts.
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        return await readFile(path.join(projectPath, ".openclaw", "unity-workflow.json"), "utf8");
+const TRANSIENT_FS_ERROR_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+let stateSaveSequence = 0;
+
+function fsErrorCode(error: unknown): string {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" ? code : "";
+  }
+  return "";
+}
+
+function isTransientFsError(error: unknown): boolean {
+  return TRANSIENT_FS_ERROR_CODES.has(fsErrorCode(error));
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function stateReadFailure(error: unknown, file: string): Error {
+  const code = fsErrorCode(error) || "UNKNOWN";
+  const detail = error instanceof Error ? error.message : String(error);
+  return new Error(`unity-workflow state read failed [${code}] at ${file}: ${detail}`);
+}
+
+async function readStateFileWithRetry(file: string): Promise<string> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await readFile(file, "utf8");
+    } catch (error) {
+      lastError = error;
+      if (!isTransientFsError(error)) {
+        throw error;
       }
-      throw error;
-    });
-    const parsed = JSON.parse(raw) as WorkflowState;
-    if (parsed?.version !== 1 || parsed.projectPath !== projectPath) {
-      return emptyState(projectPath);
+      await sleepMs(25 * (attempt + 1));
     }
-    return parsed;
-  } catch {
+  }
+  throw lastError;
+}
+
+export async function loadState(projectPath: string): Promise<WorkflowState> {
+  const primary = statePath(projectPath);
+  let raw: string;
+  try {
+    raw = await readStateFileWithRetry(primary);
+  } catch (error) {
+    if (fsErrorCode(error) !== "ENOENT") {
+      // Read failed (not missing): never collapse into a silent emptyState (BL-026).
+      throw stateReadFailure(error, primary);
+    }
+    // File missing: existing products retain their last accepted state at the
+    // legacy location until the next normal write; never modify old receipts.
+    const legacy = path.join(projectPath, ".openclaw", "unity-workflow.json");
+    try {
+      raw = await readFile(legacy, "utf8");
+    } catch (legacyError) {
+      if (fsErrorCode(legacyError) === "ENOENT") {
+        return emptyState(projectPath);
+      }
+      throw stateReadFailure(legacyError, legacy);
+    }
+  }
+  let parsed: WorkflowState;
+  try {
+    parsed = JSON.parse(raw) as WorkflowState;
+  } catch (error) {
+    throw stateReadFailure(error, primary);
+  }
+  if (parsed?.version !== 1 || parsed.projectPath !== projectPath) {
     return emptyState(projectPath);
   }
+  return parsed;
 }
 
 export async function saveState(state: WorkflowState): Promise<void> {
   const file = statePath(state.projectPath);
   await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await writeFile(temp, JSON.stringify(state, null, 2), "utf8");
-  await rename(temp, file);
+  // Unique per call: concurrent handlers in one process used to share the
+  // `<pid>.tmp` name and collided on rename (EPERM/ENOENT; ticket BL-026).
+  stateSaveSequence = (stateSaveSequence + 1) % 1_000_000;
+  const temp = `${file}.${process.pid}.${Date.now()}.${stateSaveSequence}.tmp`;
+  const body = JSON.stringify(state, null, 2);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await writeFile(temp, body, "utf8");
+      await rename(temp, file);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isTransientFsError(error)) {
+        break;
+      }
+      await sleepMs(20 * (attempt + 1));
+    }
+  }
+  await unlink(temp).catch(() => undefined);
+  throw lastError;
 }
 
 export async function rememberSessionProject(

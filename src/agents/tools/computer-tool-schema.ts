@@ -108,14 +108,16 @@ function buildComputerToolSchema(
       : {}),
     // Codex accepts a single schema in array `items`, not tuple item arrays.
     // Fixed bounds preserve the coordinate-pair contract across runtimes.
-    coordinate: coordinatePair("[x, y] target in pixels of the most recent screenshot."),
+    coordinate: coordinatePair(
+      "[x, y] target in pixels of the most recent screenshot; left_click_drag: the drag END point (the origin is startCoordinate).",
+    ),
     startCoordinate: coordinatePair("left_click_drag: [x, y] drag origin in screenshot pixels."),
     button: optionalStringEnum(["left", "right", "middle"] as const, {
       description:
         'left_click_drag: pointer button held for the drag (default "left"). A right-button drag, or an Alt-modified left drag with deliveryMode:"foreground", produces bounded sustained pointer input that always releases when the drag ends.',
     }),
     destinationCoordinate: coordinatePair(
-      "browser_pointer drag destination [x, y] in viewport CSS pixels.",
+      "browser_pointer drag destination [x, y] in viewport CSS pixels. Ignored by left_click_drag: the window-drag endpoint is `coordinate`.",
       false,
     ),
     text: describedString(

@@ -42,6 +42,13 @@ import {
   holdKeys,
   type HoldAuditEntry,
 } from "./windows-key-hold.js";
+import {
+  holdMouseDrag,
+  resolveScreenDragPoints,
+  tapKeyChordVerified,
+  type KeyTapAuditEntry,
+  type MouseDragAuditEntry,
+} from "./windows-mouse-hold.js";
 
 const CUA_TARGETED_ACTION_NAMES = new Set([
   "left_click",
@@ -63,7 +70,7 @@ async function handleTargetedAct(
   driver: CuaDriverSession,
   state: CuaFrameState,
   params: CuaComputerActParams,
-  audit?: (entry: HoldAuditEntry) => void,
+  audit?: (entry: HoldAuditEntry | MouseDragAuditEntry | KeyTapAuditEntry) => void,
   signal?: AbortSignal,
 ): Promise<string> {
   const { ref: windowRef, target } = requireWindowTarget(driver, state, params);
@@ -128,6 +135,73 @@ async function handleTargetedAct(
         throw new Error(
           'COMPUTER_UNSUPPORTED_ACTION: modifier-held window drags require deliveryMode "foreground" on Windows; posted messages cannot carry live modifier-key state',
         );
+      }
+      // Zoom-origin observations keep the driver wire: the from_zoom scaling
+      // stack is deliberately not reproduced in-process (bounded scope, ticket
+      // b220dc27dbee08ff).
+      const zoomOrigin = from.from_zoom === true || to.from_zoom === true;
+      if (platform === "win32" && params.deliveryMode === "foreground" && !zoomOrigin) {
+        // Ticket b220dc27dbee08ff (BL-010): the driver wire reports ok:true for
+        // foreground drags while state-polled games receive nothing. The
+        // in-process backend delivers a genuine button-hold with relative
+        // movement deltas under the same U1-U4 guarantees as hold_key.
+        const fromPoint = { x: params.fromX, y: params.fromY };
+        const toPoint = { x: params.x, y: params.y };
+        if (
+          fromPoint.x === undefined ||
+          fromPoint.y === undefined ||
+          toPoint.x === undefined ||
+          toPoint.y === undefined
+        ) {
+          // windowPointArgs above already refused missing coordinates; the
+          // narrowing keeps the in-process path free of unknown-typed values.
+          throw new Error("COMPUTER_INVALID_REQUEST: drag coordinates are required");
+        }
+        const backend = await createWindowsKeyHoldBackend();
+        const points = resolveScreenDragPoints({
+          backend,
+          pid: target.pid,
+          windowId: target.windowId,
+          fromX: fromPoint.x,
+          fromY: fromPoint.y,
+          toX: toPoint.x,
+          toY: toPoint.y,
+        });
+        const result = await holdMouseDrag({
+          backend,
+          pid: target.pid,
+          windowId: target.windowId,
+          button: params.button ?? "left",
+          fromX: points.fromX,
+          fromY: points.fromY,
+          toX: points.toX,
+          toY: points.toY,
+          // Bounded default: an instantaneous driver-style drag is exactly the
+          // gesture state-polled games cannot sample; the ~300 ms protocol
+          // minimum stays a run-protocol concern, not a code floor.
+          durationMs: params.durationMs ?? 500,
+          modifiers,
+          ...(signal ? { signal } : {}),
+          ...(audit ? { audit } : {}),
+        });
+        return JSON.stringify({
+          ok: true,
+          details: {
+            action: "left_click_drag",
+            status: result.status,
+            ...(result.reason ? { reason: result.reason } : {}),
+            button: result.button,
+            modifiers: result.modifiers,
+            durationMs: result.durationMs,
+            movesSent: result.movesSent,
+            // Ticket P0.4 (Option C): the requested gesture vector and an
+            // explicit zero-delta flag travel with the receipt itself, so a
+            // mis-parameterised drag is visible immediately instead of being
+            // discovered days later through "the camera did not rotate".
+            ...result.receiptMovement,
+            ...(result.releaseFailed ? { releaseFailed: true } : {}),
+          },
+        });
       }
       args = {
         ...base,
@@ -200,6 +274,30 @@ async function handleTargetedAct(
     }
     case "key": {
       const chord = parseKeyChord(params.keys, platform);
+      if (platform === "win32" && params.deliveryMode === "foreground" && !element) {
+        // Ticket b220dc27dbee08ff (BL-010): driver-wire taps drop
+        // intermittently on a focus race. A foreground-verified in-process
+        // tap converts a silent miss into an explicit refusal and delivers
+        // deterministically through the same cached backend.
+        const backend = await createWindowsKeyHoldBackend();
+        const result = await tapKeyChordVerified({
+          backend,
+          pid: target.pid,
+          windowId: target.windowId,
+          chord: params.keys ?? "",
+          ...(audit ? { audit } : {}),
+        });
+        return JSON.stringify({
+          ok: true,
+          details: {
+            action: "key",
+            status: result.status,
+            keys: result.keys,
+            modifiers: result.modifiers,
+            ...(result.releaseFailed ? { releaseFailed: true } : {}),
+          },
+        });
+      }
       tool = "press_key";
       args = {
         ...base,

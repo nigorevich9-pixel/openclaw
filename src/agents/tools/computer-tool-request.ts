@@ -207,6 +207,17 @@ export function buildComputerActParams(params: {
       }
       wire.fromX = start[0];
       wire.fromY = start[1];
+      // destinationCoordinate is mapped only for browser_pointer; the window-drag
+      // endpoint is `coordinate`. When both coordinates name the same point and a
+      // destination is present, the caller meant a drag toward it but the request
+      // would silently become a zero-delta hold (ticket P0.4, QA run 451813e8:
+      // honest ok:true receipt, movesSent:0, no mouse.delta for state-polled games).
+      // Refuse with the contract instead of reporting the useless hold as success.
+      if (input.destinationCoordinate !== undefined && wire.x === start[0] && wire.y === start[1]) {
+        throw new Error(
+          "COMPUTER_INVALID_REQUEST: left_click_drag endpoint is `coordinate` (destinationCoordinate is browser_pointer-only and is ignored here); coordinate equals startCoordinate, so the drag would be a zero-delta hold with no pointer movement. Set coordinate to the drag end point.",
+        );
+      }
       const button = normalizeOptionalLowercaseString(input.button);
       if (button !== undefined) {
         if (!isStringOption(button, ["left", "right", "middle"] as const)) {

@@ -2,7 +2,12 @@ import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Type } from "typebox";
-import { playerSettingsMatch, targetViewport, viewportProblem } from "./build-preflight.js";
+import {
+  playerSettingsMatch,
+  resolveEditorViewport,
+  targetViewport,
+  viewportProblem,
+} from "./build-preflight.js";
 import { projectVersionError } from "./editor-version.js";
 import {
   hasVisualCriteria,
@@ -37,7 +42,7 @@ import {
   versionFailure,
 } from "./support.js";
 
-export function buildWindowsTool(runUnity = unity) {
+export function buildWindowsTool(runUnity = unity, startupCheck = startupSceneError) {
   const activeCalls = new Set<string>();
   return {
     name: "unity_build_windows",
@@ -111,7 +116,8 @@ export function buildWindowsTool(runUnity = unity) {
               "Call unity_prepare_build before committing and capturing EDITOR_VERIFIED; do not change settings during the build.",
           });
         }
-        const problem = viewportProblem(criteria, state.editorViewport);
+        const editorViewport = await resolveEditorViewport(projectPath, state);
+        const problem = viewportProblem(criteria, editorViewport);
         if (problem) {
           return jsonResult({ ok: false, code: "EDITOR_VIEWPORT_MISMATCH", reason: problem });
         }
@@ -148,12 +154,24 @@ export function buildWindowsTool(runUnity = unity) {
         state.editorVerifiedHead = startHead;
       }
       if (state.visualRequired || state.interactiveRequired) {
-        const problem =
-          !state.editorVerified ||
-          state.editorVerifiedHead !== startHead ||
-          !state.verifiedScenePath
-            ? "Commit source and record EDITOR_VERIFIED: reopen saved startup scene, inspect a fresh Game View, supply scenePath, screenshotPath and visualEvidence. For interactive tasks include input evidence."
-            : await startupSceneError(projectPath, state.verifiedScenePath, false);
+        // Ticket cfe91466f5826291: an honest EDITOR_VERIFIED passed=false
+        // record on this head (defect + scene + frame preserved in state)
+        // is a completed inspection with a negative verdict. It does not
+        // machine-block the build; the verdict itself stays honest and the
+        // QA gates still require a matching editor self-test.
+        const record = state.editorFailedRecord;
+        const honestRecord =
+          !state.editorVerified &&
+          record?.head === startHead &&
+          Boolean(record.scenePath) &&
+          Boolean(state.lastEditorFrame);
+        const admitted = state.editorVerified
+          ? state.editorVerifiedHead === startHead && Boolean(state.verifiedScenePath)
+          : honestRecord;
+        const scenePath = state.editorVerified ? state.verifiedScenePath : record?.scenePath;
+        const problem = !admitted
+          ? "Commit source and record EDITOR_VERIFIED: reopen saved startup scene, inspect a fresh Game View, supply scenePath, screenshotPath and visualEvidence. For interactive tasks include input evidence."
+          : await startupCheck(projectPath, scenePath, false);
         if (problem) {
           return jsonResult({ ok: false, reason: problem, recipe: developerRecipes("build") });
         }

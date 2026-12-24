@@ -2,7 +2,7 @@ import { appendFile, mkdir, readFile, readdir, rmdir, writeFile } from "node:fs/
 import path from "node:path";
 import type { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
-import { viewportProblem } from "./build-preflight.js";
+import { resolveEditorViewport, viewportProblem } from "./build-preflight.js";
 import { qaRejection } from "./developer-recovery.js";
 import { PINNED_EDITOR, editorVersionError, projectVersionError } from "./editor-version.js";
 import { hasVisualCriteria, interactionRequirements, sceneHashes } from "./evidence.js";
@@ -101,7 +101,9 @@ export function workflowAdvanceTool(
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
       const versionProblem = await projectVersionError(projectPath);
-      if (versionProblem) return versionFailure(versionProblem);
+      if (versionProblem) {
+        return versionFailure(versionProblem);
+      }
       const requestedStage = stringValue(params.stage);
       const failed =
         requestedStage === "QA_FAILED" ||
@@ -166,8 +168,9 @@ export function workflowAdvanceTool(
       }
       if (verifyingEditor && (state.visualRequired || state.interactiveRequired)) {
         const problem = viewportProblem(criteria, verifiedViewport);
-        if (problem)
+        if (problem) {
           return jsonResult({ ok: false, code: "EDITOR_VIEWPORT_MISMATCH", reason: problem });
+        }
       }
       if (
         (state.visualRequired || state.interactiveRequired) &&
@@ -183,8 +186,9 @@ export function workflowAdvanceTool(
           return jsonResult({ ok: false, reason: problem, recipe: developerRecipes("build") });
         }
       }
-      if (stage === "QA_PASSED" && !stringValue(params.buildId))
+      if (stage === "QA_PASSED" && !stringValue(params.buildId)) {
         return jsonResult({ ok: false, reason: "QA verdict requires exact tested buildId." });
+      }
       if (stage === "QA_PASSED" && !failed) {
         if (state.stage === "BLOCKED" && (state.qaInfrastructureFailures ?? 0) >= 5) {
           return jsonResult({
@@ -208,8 +212,7 @@ export function workflowAdvanceTool(
           return rejectQa("BUILD_ID_MISMATCH", "Use the exact verified buildId.");
         }
         const frames = [stringValue(params.beforeScreenshot)];
-        const editorSize =
-          state.editorViewport ?? (await frameSize(projectPath, state.lastEditorFrame));
+        const editorSize = await resolveEditorViewport(projectPath, state);
         if (state.interactiveRequired || params.afterScreenshot) {
           frames.push(stringValue(params.afterScreenshot));
         }
@@ -240,7 +243,9 @@ export function workflowAdvanceTool(
       const compile = compileResult
         ? parseCompile(`${compileResult.stdout}\n${compileResult.stderr}`)
         : undefined;
-      if (compileResult && compileResult.code !== 0 && compile) compile.failed = true;
+      if (compileResult && compileResult.code !== 0 && compile) {
+        compile.failed = true;
+      }
       if (stage === "BUILD_VERIFIED") {
         if (state.buildPending) {
           return jsonResult({
@@ -267,14 +272,16 @@ export function workflowAdvanceTool(
           ? await unity(projectPath, ["build", "status"], 30_000)
           : undefined;
       const build = buildProbe?.code === 0 ? parseBuild(buildProbe.stdout) : undefined;
-      if (build && (!state.buildId || state.buildId !== build.id))
+      if (build && (!state.buildId || state.buildId !== build.id)) {
         return jsonResult({
           ok: false,
           reason:
             "Build status does not match recorded build ID. Use unity_build_windows for a fresh build.",
         });
-      if (failed && state.buildPath && !state.buildSceneHashes)
+      }
+      if (failed && state.buildPath && !state.buildSceneHashes) {
         state.buildSceneHashes = await sceneHashes(state.buildPath);
+      }
       const facts = await collectFacts({
         projectPath,
         expectedEditorVersion: editorVersion,
@@ -312,17 +319,22 @@ export function workflowAdvanceTool(
         },
         facts,
       );
-      if (result.ok && verifyingEditor) result.state.editorViewport = verifiedViewport;
+      if (result.ok && verifyingEditor) {
+        result.state.editorViewport = verifiedViewport;
+      }
       await saveState(result.state);
-      if (result.ok && failed)
+      if (result.ok && failed) {
         await appendFile(
           path.join(workflowDir(projectPath), "BUILD_HISTORY.md"),
           `\nQA FAIL: ${params.buildId} — ${result.state.lastError}\n`,
           "utf8",
         );
+      }
       if (result.ok && result.wake) {
         const advice = failed ? knowledgeAdvice(result.state.lastError ?? "") : "";
-        if (advice) api.logger.info("unity-workflow KB auto-retrieval: QA_FAILED");
+        if (advice) {
+          api.logger.info("unity-workflow KB auto-retrieval: QA_FAILED");
+        }
         await wakeFor(
           api,
           result.state,
@@ -424,7 +436,9 @@ export function createProjectTool() {
         return jsonResult({ ok: false, reason: trim(`${created.stdout}\n${created.stderr}`) });
       }
       const versionProblem = await projectVersionError(projectPath);
-      if (versionProblem) return versionFailure(versionProblem);
+      if (versionProblem) {
+        return versionFailure(versionProblem);
+      }
       if (!(await gitOk(projectPath))) {
         await runCommand("git", ["-C", projectPath, "init", "-b", "main"], 20_000);
       }
@@ -454,7 +468,9 @@ export function executeScriptTool() {
         return jsonResult({ ok: false, reason: "projectPath must stay under D:\\Projects." });
       }
       const versionProblem = await projectVersionError(projectPath);
-      if (versionProblem) return versionFailure(versionProblem);
+      if (versionProblem) {
+        return versionFailure(versionProblem);
+      }
       const code = stringValue(params.code);
       if (!code) {
         return jsonResult({ ok: false, reason: "code is required" });

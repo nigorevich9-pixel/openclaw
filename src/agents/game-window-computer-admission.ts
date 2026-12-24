@@ -30,7 +30,9 @@ export function readGameWindowComputerGrant(
 /**
  * Drop only the inherited owner denial of `computer` for the granted session.
  * Explicit agent, global, sender, group, and sandbox denies are separate policies and stay.
- * The spawn snapshot keeps the original deny so descendants do not receive the grant.
+ * A restrictive inherited allowlist captured from a requester that never carried the
+ * owner-only tool would hide the grant; add only that name for the granted session.
+ * The spawn snapshot keeps the original policy so descendants do not receive the grant.
  */
 export function admitGameWindowInheritedPolicy(
   config: OpenClawConfig | undefined,
@@ -38,11 +40,33 @@ export function admitGameWindowInheritedPolicy(
   sessionKey: string | undefined,
   policy: SandboxToolPolicy | undefined,
 ): SandboxToolPolicy | undefined {
-  if (!readGameWindowComputerGrant(config, agentId, sessionKey) || !policy?.deny?.length) {
+  if (!readGameWindowComputerGrant(config, agentId, sessionKey) || !policy) {
     return policy;
   }
-  const deny = policy.deny.filter((name) => normalizeToolPolicyName(name) !== "computer");
-  return deny.length === policy.deny.length ? policy : { ...policy, deny };
+  const deny = policy.deny?.length
+    ? policy.deny.filter((name) => normalizeToolPolicyName(name) !== "computer")
+    : policy.deny;
+  const allow = admitComputerIntoRestrictiveAllow(policy.allow);
+  if (deny === policy.deny && allow === policy.allow) {
+    return policy;
+  }
+  return {
+    ...policy,
+    ...(deny !== policy.deny ? { deny } : {}),
+    ...(allow !== policy.allow ? { allow } : {}),
+  };
+}
+
+/** Mirror the granted tool into a restrictive inherited allowlist; a wildcard already covers it. */
+function admitComputerIntoRestrictiveAllow(allow: string[] | undefined): string[] | undefined {
+  if (!allow?.length) {
+    return allow;
+  }
+  const names = new Set(allow.map((name) => normalizeToolPolicyName(name)));
+  if (names.has("*") || names.has("computer")) {
+    return allow;
+  }
+  return [...allow, "computer"];
 }
 
 /**

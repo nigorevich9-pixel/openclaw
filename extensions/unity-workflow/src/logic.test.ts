@@ -184,8 +184,9 @@ test("static QA can pass with one current screenshot, no score increment", () =>
 });
 test("clean compile clears stale nameless blocks", () => {
   let state = emptyState("game");
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < 5; i++) {
     state = noteFailure(state, { toolName: "exec", code: "CS0103" }).state;
+  }
   assert.equal(state.stage, "BLOCKED");
   assert.equal(clearAfterCompile(state).stage, "COMPILED");
   assert.deepEqual(clearAfterCompile(state).failures, []);
@@ -375,6 +376,29 @@ test("a static visual build requires the checked scene and screenshot from this 
   );
   assert.equal(failed.state.editorVerified, false);
   assert.match(failed.state.lastVisualObservation ?? "", /Missing title/);
+});
+
+test("an honest passed=false editor record stays honest but preserves its inspection evidence", () => {
+  const state = { ...emptyState("game"), visualRequired: true };
+  const request = {
+    stage: "EDITOR_VERIFIED" as const,
+    scenePath: "Assets/Main.unity",
+    screenshotPath: "Logs/game.png",
+    visualEvidence: "Red square visible",
+    passed: false,
+    defect: "Environment blocked the input probe",
+  };
+  const failed = advance(state, request, facts({ headSha: "head-1" }));
+  assert.equal(failed.ok, true);
+  assert.equal(failed.state.stage, "IMPLEMENTED");
+  // The verdict stays honest: no fake editor verification.
+  assert.equal(failed.state.editorVerified, false);
+  assert.equal(failed.state.editorVerifiedHead, undefined);
+  // The inspection evidence is preserved for the build gate's viewport fallback.
+  assert.equal(failed.state.editorFailedRecord?.head, "head-1");
+  assert.equal(failed.state.editorFailedRecord?.scenePath, "Assets/Main.unity");
+  assert.equal(failed.state.lastEditorFrame, "Logs/game.png");
+  assert.match(failed.state.lastVisualObservation ?? "", /Environment blocked the input probe/);
 });
 
 test("wrong editor version cannot advance compilation or project readiness", () => {

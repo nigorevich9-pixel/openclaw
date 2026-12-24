@@ -1,5 +1,13 @@
 // Bounded sustained key hold for the Windows game-window path.
 // Ticket 508cbc6211604b31, repair spec knowledge-base/specs/HOLD-KEY-WINDOWS-BACKEND.md.
+// Ticket b220dc27dbee08ff (BL-010) extends the same in-process backend with a
+// mouse surface (button hold + pointer-acceleration-proof movement + foreground-verified taps):
+// the pinned driver wire reports ok:true for foreground drags while state-polled
+// games receive nothing, so sustained pointer input shares these U1-U4 guarantees.
+// Movement semantics (BL-010 EPP repair): positioning uses one ABSOLUTE move
+// (exact 1:1 under Windows pointer acceleration, which scales relative moves
+// by a magnitude-dependent factor); the held travel stays RELATIVE so
+// state-polled games keep sampling real deltas, corrected closed-loop.
 //
 // The pinned cua-driver (0.37.0, verified unchanged through 0.77.1) exposes key
 // taps only; state-polled games sample held key state and taps do not move them.
@@ -28,6 +36,17 @@ export const HOLD_KEY_POLL_MS = 50;
 const KEYEVENTF_EXTENDEDKEY = 0x0001;
 const KEYEVENTF_KEYUP = 0x0002;
 const INPUT_KEYBOARD = 1;
+const INPUT_MOUSE = 0;
+const MOUSEEVENTF_MOVE = 0x0001;
+const MOUSEEVENTF_ABSOLUTE = 0x8000;
+const MOUSEEVENTF_LEFTDOWN = 0x0002;
+const MOUSEEVENTF_LEFTUP = 0x0004;
+const MOUSEEVENTF_RIGHTDOWN = 0x0008;
+const MOUSEEVENTF_RIGHTUP = 0x0010;
+const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+const MOUSEEVENTF_MIDDLEUP = 0x0040;
+const SM_CXSCREEN = 0;
+const SM_CYSCREEN = 1;
 const MAPVK_VK_TO_VSC = 0;
 // MapVirtualKeyW packs the extended-key bit at 0x01000000.
 const MAPVK_EXTENDED_MASK = 0x01000000;
@@ -73,6 +92,69 @@ export type HoldKeyBackend = {
   /** Inject one key up; false when the injection was not delivered. */
   keyUp(vk: number): boolean;
 };
+
+export type MouseButtonName = "left" | "right" | "middle";
+
+/**
+ * The sustained-pointer surface added for ticket b220dc27dbee08ff. It shares
+ * one cached koffi registration with the key backend (the INPUT union already
+ * carries MOUSEINPUT), so no second type registration can collide.
+ */
+export type WindowsPointerBackend = HoldKeyBackend & {
+  /** Current cursor position in physical screen pixels. */
+  cursorPosition(): { x: number; y: number };
+  /** Inject one relative cursor move (no ABSOLUTE flag); false when undelivered. */
+  mouseMoveRel(dx: number, dy: number): boolean;
+  /**
+   * Inject one ABSOLUTE cursor move to a physical screen-pixel target
+   * (MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE, normalized against the primary
+   * monitor). Absolute moves land 1:1 regardless of Windows pointer
+   * acceleration, which scales relative moves by a magnitude-dependent
+   * factor. False when undelivered or when the target is outside the
+   * primary monitor (absolute normalization covers the primary desktop).
+   */
+  mouseMoveAbs(x: number, y: number): boolean;
+  /**
+   * Primary monitor size in the same screen-pixel space as
+   * cursorPosition(), or undefined when it cannot be resolved. Lets the
+   * caller decide whether an absolute move can represent the target.
+   */
+  primaryMonitorSize(): { width: number; height: number } | undefined;
+  /** Inject one mouse button down; false when the injection was not delivered. */
+  mouseButtonDown(button: MouseButtonName): boolean;
+  /** Inject one mouse button up; false when the injection was not delivered. */
+  mouseButtonUp(button: MouseButtonName): boolean;
+  /**
+   * Window frame rect in the same screen-pixel space as cursorPosition(), or
+   * undefined when the rect cannot be resolved. Used to containment-check a
+   * converted gesture so a button-down never lands in a foreign window.
+   */
+  windowRect(
+    hwnd: bigint,
+  ): { left: number; top: number; right: number; bottom: number } | undefined;
+  /**
+   * Client-area origin (0,0) in screen pixels, or undefined on failure. The
+   * window-path wire carries image/client pixels; the in-process backend
+   * converts them with this origin before injecting screen-space movement.
+   */
+  clientOrigin(hwnd: bigint): { x: number; y: number } | undefined;
+};
+
+const MOUSE_BUTTON_FLAGS: Readonly<Record<MouseButtonName, { down: number; up: number }>> =
+  Object.freeze({
+    left: Object.freeze({ down: MOUSEEVENTF_LEFTDOWN, up: MOUSEEVENTF_LEFTUP }),
+    right: Object.freeze({ down: MOUSEEVENTF_RIGHTDOWN, up: MOUSEEVENTF_RIGHTUP }),
+    middle: Object.freeze({ down: MOUSEEVENTF_MIDDLEDOWN, up: MOUSEEVENTF_MIDDLEUP }),
+  });
+
+/** Button flag pair for a mouse button name; throws on unknown names. */
+export function mouseButtonFlags(button: string): { down: number; up: number } {
+  const flags = MOUSE_BUTTON_FLAGS[button as MouseButtonName];
+  if (!flags) {
+    throw new Error(`COMPUTER_INVALID_REQUEST: unknown mouse button ${JSON.stringify(button)}`);
+  }
+  return flags;
+}
 
 export type HoldAuditEntry = {
   pid: number;
@@ -312,7 +394,7 @@ export async function holdKeys(options: HoldKeysOptions): Promise<HoldKeysResult
  * OPENCLAW_CUA_ prefix so unrelated koffi consumers in the same process
  * cannot collide with them either.
  */
-let windowsKeyHoldBackendPromise: Promise<HoldKeyBackend> | undefined;
+let windowsKeyHoldBackendPromise: Promise<WindowsPointerBackend> | undefined;
 // True once koffi type registration has started in this process. A failed
 // init after that point may have left types in the process-global koffi
 // registry, so dropping the cache would let a retry collide with "Duplicate
@@ -321,7 +403,7 @@ let windowsKeyHoldBackendPromise: Promise<HoldKeyBackend> | undefined;
 // first registration (koffi import/load) is safe to retry.
 let windowsKeyHoldRegistrationStarted = false;
 
-export async function createWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
+export async function createWindowsKeyHoldBackend(): Promise<WindowsPointerBackend> {
   if (process.platform !== "win32") {
     throw new Error("COMPUTER_UNSUPPORTED_ACTION: hold_key is Windows-only");
   }
@@ -334,7 +416,7 @@ export async function createWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
   return windowsKeyHoldBackendPromise;
 }
 
-async function initWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
+async function initWindowsKeyHoldBackend(): Promise<WindowsPointerBackend> {
   const module = await import("koffi");
   const koffi = module.default ?? module;
   const user32 = koffi.load("user32.dll");
@@ -359,7 +441,19 @@ async function initWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
   const INPUT = koffi.struct("OPENCLAW_CUA_INPUT", { type: "uint32", data: INPUT_UNION });
   const inputSize = koffi.sizeof(INPUT);
 
+  const POINT = koffi.struct("OPENCLAW_CUA_POINT", { x: "int32", y: "int32" });
+  const RECT = koffi.struct("OPENCLAW_CUA_RECT", {
+    left: "int32",
+    top: "int32",
+    right: "int32",
+    bottom: "int32",
+  });
+
   const GetForegroundWindow = user32.func("GetForegroundWindow", "void*", []);
+  const GetCursorPos = user32.func("GetCursorPos", "bool", [koffi.pointer(POINT)]);
+  const GetSystemMetrics = user32.func("GetSystemMetrics", "int32", ["int32"]);
+  const GetWindowRect = user32.func("GetWindowRect", "bool", ["void*", koffi.pointer(RECT)]);
+  const ClientToScreen = user32.func("ClientToScreen", "bool", ["void*", koffi.pointer(POINT)]);
   const SendInput = user32.func("SendInput", "int32", ["uint32", koffi.pointer(INPUT), "int32"]);
   const IsWindow = user32.func("IsWindow", "bool", ["void*"]);
   const IsWindowVisible = user32.func("IsWindowVisible", "bool", ["void*"]);
@@ -403,6 +497,16 @@ async function initWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
     return SendInput(1, input, inputSize) === 1;
   };
 
+  const injectMouse = (dwFlags: number, dx: number, dy: number): boolean => {
+    const input = {
+      type: INPUT_MOUSE,
+      data: {
+        mi: { dx, dy, mouseData: 0, dwFlags, time: 0, dwExtraInfo: 0 },
+      },
+    };
+    return SendInput(1, input, inputSize) === 1;
+  };
+
   return {
     foregroundHwnd() {
       const hwnd = GetForegroundWindow();
@@ -435,6 +539,63 @@ async function initWindowsKeyHoldBackend(): Promise<HoldKeyBackend> {
     },
     keyUp(vk) {
       return inject(vk, true);
+    },
+    cursorPosition() {
+      const point = Buffer.alloc(8);
+      GetCursorPos(point);
+      return { x: point.readInt32LE(0), y: point.readInt32LE(4) };
+    },
+    windowRect(hwnd) {
+      const rect = Buffer.alloc(16);
+      if (!GetWindowRect(hwnd, rect)) {
+        return undefined;
+      }
+      return {
+        left: rect.readInt32LE(0),
+        top: rect.readInt32LE(4),
+        right: rect.readInt32LE(8),
+        bottom: rect.readInt32LE(12),
+      };
+    },
+    clientOrigin(hwnd) {
+      // Zero-initialized buffer carries the (0,0) client point.
+      const point = Buffer.alloc(8);
+      if (!ClientToScreen(hwnd, point)) {
+        return undefined;
+      }
+      return { x: point.readInt32LE(0), y: point.readInt32LE(4) };
+    },
+    mouseMoveRel(dx, dy) {
+      return injectMouse(MOUSEEVENTF_MOVE, dx, dy);
+    },
+    mouseMoveAbs(x, y) {
+      const width = GetSystemMetrics(SM_CXSCREEN);
+      const height = GetSystemMetrics(SM_CYSCREEN);
+      if (width <= 0 || height <= 0 || x < 0 || x >= width || y < 0 || y >= height) {
+        return false;
+      }
+      // Normalized device coordinates (0..65535 across the primary desktop).
+      // GetSystemMetrics and GetCursorPos stay consistent within the
+      // process DPI context (both virtualized when unaware, both physical
+      // when aware); the 1:1 landing was verified (error <= 1 px) in both
+      // contexts on the QA node (BL-010 EPP probe, 2026-12-21).
+      const nx = Math.round((x * 65536) / width);
+      const ny = Math.round((y * 65536) / height);
+      return injectMouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, nx, ny);
+    },
+    primaryMonitorSize() {
+      const width = GetSystemMetrics(SM_CXSCREEN);
+      const height = GetSystemMetrics(SM_CYSCREEN);
+      if (width <= 0 || height <= 0) {
+        return undefined;
+      }
+      return { width, height };
+    },
+    mouseButtonDown(button) {
+      return injectMouse(mouseButtonFlags(button).down, 0, 0);
+    },
+    mouseButtonUp(button) {
+      return injectMouse(mouseButtonFlags(button).up, 0, 0);
     },
   };
 }

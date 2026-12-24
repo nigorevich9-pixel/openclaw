@@ -397,8 +397,13 @@ async function handleDesktopAct(
 }
 
 export function createCuaComputerProvider(options?: {
-  /** Optional host-owned hold_key audit sink (U1 audit log). */
-  audit?: (entry: import("./windows-key-hold.js").HoldAuditEntry) => void;
+  /** Optional host-owned bounded-gesture audit sink (U1 audit log). */
+  audit?: (
+    entry:
+      | import("./windows-key-hold.js").HoldAuditEntry
+      | import("./windows-mouse-hold.js").MouseDragAuditEntry
+      | import("./windows-mouse-hold.js").KeyTapAuditEntry,
+  ) => void;
 }): ComputerUseProvider {
   const platform = process.platform;
   const env = process.env;

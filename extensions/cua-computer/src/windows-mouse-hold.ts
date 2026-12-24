@@ -140,8 +140,42 @@ export type HoldMouseDragResult = {
   modifiers: string[];
   durationMs: number;
   movesSent: number;
+  /** Ticket P0.4 (Option C): requested gesture vector for drag receipts. */
+  receiptMovement: DragReceiptMovement;
   releaseFailed: boolean;
 };
+
+export type DragReceiptMovement = {
+  /** Requested endpoint-minus-origin vector in the gesture's pixel space. */
+  deltaPx: { dx: number; dy: number };
+  /** Set only for a zero-delta hold, which cannot generate mouse.delta. */
+  warning?: string;
+};
+
+/**
+ * Ticket P0.4 (Option C): describe the requested drag vector for the receipt.
+ * A zero vector means the button is held without pointer movement; state-polling
+ * games receive no mouse.delta, so the receipt says so instead of reporting an
+ * honest ok:true for a gesture that cannot move the camera or the capsule.
+ */
+export function dragReceiptMovement(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+): DragReceiptMovement {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  return {
+    deltaPx: { dx, dy },
+    ...(dx === 0 && dy === 0
+      ? {
+          warning:
+            "zero-delta drag: the button was held without pointer movement; no mouse.delta was generated",
+        }
+      : {}),
+  };
+}
 
 export type KeyTapAuditEntry = {
   pid: number;
@@ -586,6 +620,7 @@ export async function holdMouseDrag(options: HoldMouseDragOptions): Promise<Hold
     modifiers,
     durationMs,
     movesSent,
+    receiptMovement: dragReceiptMovement(options.fromX, options.fromY, options.toX, options.toY),
     releaseFailed,
   };
 }

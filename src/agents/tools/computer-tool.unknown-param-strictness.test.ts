@@ -10,6 +10,7 @@
 // description-driven fallback for names the prefix heuristic cannot match
 // (short confabulations like `key`, whose combo value lives in `text`).
 import { afterEach, describe, expect, it } from "vitest";
+import type { ComputerUseV2ActionName } from "../../plugins/computer-use-contract.js";
 import {
   registerGameWindowSubjectResolver,
   resetGameWindowSubjectResolverForTests,
@@ -37,7 +38,7 @@ const subject = {
   windowId: 7080956,
 };
 const windowRef = "cua:v2:window:sandbox-3d";
-const ACTIONS = [
+const ACTIONS: ComputerUseV2ActionName[] = [
   "list_windows",
   "bring_to_front",
   "get_window_state",
@@ -55,6 +56,11 @@ function detailsOf(result: { details?: unknown }): Record<string, unknown> {
   return result.details && typeof result.details === "object"
     ? (result.details as Record<string, unknown>)
     : {};
+}
+
+function messageOf(result: { details?: unknown }): string {
+  const message = detailsOf(result).message;
+  return typeof message === "string" ? message : "";
 }
 
 async function boundTool() {
@@ -89,7 +95,7 @@ describe("6e7581271d72e573 strictness: confabulated parameter names fail fast", 
       targetLocal: "node",
     });
     expect(detailsOf(result).code).toBe("UNKNOWN_PARAMETER");
-    const message = String(detailsOf(result).message ?? "");
+    const message = messageOf(result);
     expect(message).toContain("unknown parameter windowRefLocal; expected windowRef");
     expect(message).toContain("unknown parameter observationIdLocal; expected observationId");
     expect(message).toContain("unknown parameter nodeLocal; expected node");
@@ -133,7 +139,7 @@ describe("6e7581271d72e573 strictness: confabulated parameter names fail fast", 
     // "reference" is mentioned by both the windowRef and elementRef descriptions.
     const result = await tool.execute("t5", { action: "key", reference: "x" });
     expect(detailsOf(result).code).toBe("UNKNOWN_PARAMETER");
-    const message = String(detailsOf(result).message ?? "");
+    const message = messageOf(result);
     expect(message).toContain("unknown parameter reference");
     expect(message).not.toContain("expected reference");
   });
@@ -151,7 +157,7 @@ describe("6e7581271d72e573 strictness: confabulated parameter names fail fast", 
       deliveryModeValue: "foreground",
     });
     expect(detailsOf(result).code).toBe("UNKNOWN_PARAMETER");
-    const message = String(detailsOf(result).message ?? "");
+    const message = messageOf(result);
     expect(message).toContain("unknown parameter windowRefLocal; expected windowRef");
     expect(message).toContain("unknown parameter observationIdLocal; expected observationId");
     expect(message).toContain("unknown parameter durationSeconds; expected duration");
@@ -183,7 +189,7 @@ describe("6e7581271d72e573 diagnostics: mismatch echoes expected and received ke
     const tool = await boundTool();
     const result = await tool.execute("hold2", { action: "hold_key", text: "w", duration: 0.8 });
     expect(detailsOf(result).code).toBe("QA_GAME_WINDOW_MISMATCH");
-    const message = String(detailsOf(result).message ?? "");
+    const message = messageOf(result);
     expect(message).toContain("Expected the windowRef returned by list_windows");
     expect(message).toContain("received call keys: action, duration, text");
   });
@@ -197,7 +203,7 @@ describe("6e7581271d72e573 diagnostics: mismatch echoes expected and received ke
       duration: 0.8,
     });
     expect(detailsOf(result).code).toBe("QA_GAME_WINDOW_MISMATCH");
-    const message = String(detailsOf(result).message ?? "");
+    const message = messageOf(result);
     expect(message).toContain("Expected the windowRef returned by list_windows");
     expect(message).toContain("received call keys: action, duration, text, windowRef");
   });
@@ -208,7 +214,7 @@ describe("6e7581271d72e573 diagnostics: mismatch echoes expected and received ke
     const tool = createComputerTool({ gameWindow: grant });
     const result = await tool.execute("hold4", { action: "hold_key", windowRef, text: "w" });
     expect(detailsOf(result).code).toBe("QA_GAME_WINDOW_MISMATCH");
-    const message = String(detailsOf(result).message ?? "");
+    const message = messageOf(result);
     expect(message).toContain("No registered window bound yet");
     expect(message).toContain("received call keys: action, text, windowRef");
   });

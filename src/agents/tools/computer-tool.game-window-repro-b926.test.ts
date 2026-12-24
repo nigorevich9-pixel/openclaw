@@ -11,6 +11,7 @@
 // and the "nothing reaches the wire" invariant are preserved as the regression
 // record; see computer-tool.unknown-param-strictness.test.ts for the fix tests.
 import { afterEach, describe, expect, it } from "vitest";
+import type { ComputerUseV2ActionName } from "../../plugins/computer-use-contract.js";
 import {
   registerGameWindowSubjectResolver,
   resetGameWindowSubjectResolverForTests,
@@ -38,7 +39,7 @@ const subject = {
   windowId: 7080956,
 };
 const windowRef = "cua:v2:window:sandbox-3d";
-const ACTIONS = [
+const ACTIONS: ComputerUseV2ActionName[] = [
   "list_windows",
   "bring_to_front",
   "get_window_state",

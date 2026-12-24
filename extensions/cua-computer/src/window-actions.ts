@@ -194,6 +194,11 @@ async function handleTargetedAct(
             modifiers: result.modifiers,
             durationMs: result.durationMs,
             movesSent: result.movesSent,
+            // Ticket P0.4 (Option C): the requested gesture vector and an
+            // explicit zero-delta flag travel with the receipt itself, so a
+            // mis-parameterised drag is visible immediately instead of being
+            // discovered days later through "the camera did not rotate".
+            ...result.receiptMovement,
             ...(result.releaseFailed ? { releaseFailed: true } : {}),
           },
         });

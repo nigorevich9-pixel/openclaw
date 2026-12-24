@@ -243,6 +243,61 @@ describe("createComputerTool v1 execution", () => {
     ).rejects.toThrow(/duration must be >0 and <=10 seconds for left_click_drag/);
   });
 
+  // Ticket P0.4 (QA run 451813e8): coordinate==startCoordinate plus an ignored
+  // browser_pointer destinationCoordinate used to become an honest-but-useless
+  // zero-delta hold receipt. The contract refusal replaces the silent no-op.
+  it("refuses a zero-delta drag that carries a browser_pointer destinationCoordinate", async () => {
+    await expect(
+      executeComputerAction({
+        action: "left_click_drag",
+        startCoordinate: [4, 4],
+        coordinate: [4, 4],
+        destinationCoordinate: [9, 9],
+      }),
+    ).rejects.toThrow(/COMPUTER_INVALID_REQUEST: left_click_drag endpoint is `coordinate`/);
+  });
+
+  it("keeps a correctly parameterised drag unchanged when destinationCoordinate is present", async () => {
+    // destinationCoordinate stays unmapped for window drags (Option B rejected);
+    // the wire keeps coordinate as the endpoint and gains no toX/toY fields.
+    await expect(
+      executeComputerAction({
+        action: "left_click_drag",
+        startCoordinate: [1, 2],
+        coordinate: [3, 4],
+        destinationCoordinate: [9, 9],
+      }),
+    ).resolves.toEqual(
+      expectedAct("left_click_drag", {
+        displayFrameId: "display-0-frame",
+        fromX: 1,
+        fromY: 2,
+        x: 3,
+        y: 4,
+      }),
+    );
+  });
+
+  it("still accepts a bounded zero-delta hold without destinationCoordinate", async () => {
+    // A deliberate zero-delta hold stays a valid by-design request; only the
+    // ignored-destination combination is refused.
+    await expect(
+      executeComputerAction({
+        action: "left_click_drag",
+        startCoordinate: [4, 4],
+        coordinate: [4, 4],
+      }),
+    ).resolves.toEqual(
+      expectedAct("left_click_drag", {
+        displayFrameId: "display-0-frame",
+        fromX: 4,
+        fromY: 4,
+        x: 4,
+        y: 4,
+      }),
+    );
+  });
+
   it("requires coordinates through the public execution path", async () => {
     const { tool, frameId } = await createToolWithFrame();
 

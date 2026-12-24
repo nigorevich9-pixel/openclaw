@@ -85,7 +85,10 @@ function managerOwnRunRecord(): SubagentRunRecord {
 }
 
 function qaChildRecord(
-  overrides: Parameters<typeof createSubagentRunRecord>[0],
+  // Partial: call sites override fields of the fixed child identity; runId stays
+  // owned by the helper (a required Pick<…, "runId"> made every call site fail
+  // strict typecheck and flagged the explicit runId as overwritten by the spread).
+  overrides: Partial<Parameters<typeof createSubagentRunRecord>[0]>,
 ): SubagentRunRecord {
   return createSubagentRunRecord({
     runId: CHILD_RUN_ID,

@@ -315,12 +315,7 @@ export default definePluginEntry({
       try {
         let assigned = await projectForSession(ctx.sessionKey);
         const command = commandOf(event.toolName, event.params);
-        const candidate = await resolveProject(
-          event.toolName,
-          event.params,
-          command,
-          ctx.sessionKey,
-        );
+        const candidate = await resolveProject(event.toolName, event.params, ctx.sessionKey);
         try {
           const paused = await pausedProducts();
           const reason = await pauseAdmission({
@@ -584,7 +579,7 @@ export default definePluginEntry({
         }
       }
       const command = commandOf(event.toolName, event.params);
-      const located = await resolveProject(event.toolName, event.params, command, ctx.sessionKey);
+      const located = await resolveProject(event.toolName, event.params, ctx.sessionKey);
       const projectPath =
         located && (await canPersist(located)) ? located : await projectForSession(ctx.sessionKey);
       if (

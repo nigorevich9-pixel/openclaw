@@ -188,7 +188,6 @@ export function requestedUnityRoot(event: {
 export async function resolveProject(
   toolName: string,
   params: Record<string, unknown>,
-  command: string,
   sessionKey: string | undefined,
 ): Promise<string | undefined> {
   const bound = await projectForSession(sessionKey);
@@ -201,13 +200,18 @@ export async function resolveProject(
   if (direct) {
     return path.resolve(direct);
   }
-  const shell = shellCommand(toolName, params) ?? command;
-  const fromCommand =
-    projectPathFromUnityCommand(shell) ??
-    shell
-      .match(/(?:--project-path|-ProjectPath)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i)
-      ?.slice(1)
-      .find(Boolean);
+  // Project-root switches are parsed only from a real shell command (exec or a
+  // dispatched exec). Free-form tool text (messages, notes, reports) must never
+  // be mistaken for a `-ProjectPath` switch, or ordinary edits/reports get
+  // falsely blocked against an unrelated project root.
+  const shell = shellCommand(toolName, params);
+  const fromCommand = shell
+    ? (projectPathFromUnityCommand(shell) ??
+      shell
+        .match(/(?:--project-path|-ProjectPath)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i)
+        ?.slice(1)
+        .find(Boolean))
+    : undefined;
   if (fromCommand) {
     return path.resolve(bound ?? process.cwd(), fromCommand);
   }

@@ -361,6 +361,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-utils.subagent.test.ts",
   "src/gateway/session-utils.test.ts",
   "src/gateway/session-workspace-carry.test.ts",
+  "src/gateway/session-yield-sweep.requester-restart.test.ts",
   "src/gateway/session-yield-sweep.test.ts",
   "src/gateway/sessions-history-http.membership.test.ts",
   "src/gateway/sessions-history-http.model-policy.test.ts",

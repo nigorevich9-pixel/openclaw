@@ -278,7 +278,15 @@ export function resolveSessionYieldWait(
   );
   if (ownWait) {
     // Its requester owns reconciliation; paused children are never independently replayed.
-    return resolveSubagentYieldWaitSource(ownWait) ? "waiting" : "unreachable";
+    const ownSource = resolveSubagentYieldWaitSource(ownWait);
+    if (ownSource) {
+      return "waiting";
+    }
+    // The parked session's own wake source may be unresolvable after a restart
+    // (the owed wake was not persisted with the child, or a stale cohort does not
+    // match). A restored child that still owes this session a registry settlement
+    // keeps the requester reachable: that completion, not a second recovery input,
+    // owns the wake. Fall through to the owed-children checks below.
   }
   // The lifecycle owner records only a yield as an ended execution without a
   // terminal status. A running or replaced turn must not inherit an older wait.
